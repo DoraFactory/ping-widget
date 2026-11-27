@@ -6,7 +6,15 @@ import { createRequire } from 'node:module';
 import { readFile } from 'node:fs/promises';
 const require=createRequire(import.meta.url);
 const {build}=require('esbuild');
-const noopModule=`export const defaultRegistryTypes=[],wasmTypes=[];export class Registry{};export const encodePubkey=()=>{},makeAuthInfoBytes=()=>{},makeSignDoc=()=>{},encodeSecp256k1Pubkey=()=>{};export const SignMode={};export const Any={};export const AuthInfo={};export const TxRaw={encode:raw=>({finish:()=>new Uint8Array([raw.marker||1])}),fromPartial:x=>x};export const toBase64=()=>'',fromBase64=()=>{},fromBech32=()=>{},toHex=()=> 'A'.repeat(64),sha256=x=>x;export const BroadcastMode={SYNC:'BROADCAST_MODE_SYNC'};`;
+const {AuthInfo, TxBody} = require('cosmjs-types/cosmos/tx/v1beta1/tx');
+globalThis.testTxCodec = {AuthInfo, TxBody};
+function signedTx(timeoutHeight = 0n) {
+ return {
+  bodyBytes: TxBody.encode(TxBody.fromPartial({timeoutHeight})).finish(),
+  authInfoBytes: AuthInfo.encode(AuthInfo.fromPartial({signerInfos:[{sequence:7n}]})).finish(),
+ };
+}
+const noopModule=`export const defaultRegistryTypes=[],wasmTypes=[];export class Registry{};export const encodePubkey=()=>{},makeAuthInfoBytes=()=>{},makeSignDoc=()=>{},encodeSecp256k1Pubkey=()=>{};export const SignMode={};export const Any={};export const {AuthInfo,TxBody}=globalThis.testTxCodec;export const TxRaw={encode:raw=>({finish:()=>new Uint8Array([raw.marker||1])}),fromPartial:x=>x};export const toBase64=()=>'',fromBase64=()=>{},fromBech32=()=>{},toHex=()=> 'A'.repeat(64),sha256=x=>x;export const BroadcastMode={SYNC:'BROADCAST_MODE_SYNC'};`;
 const compiled=await build({entryPoints:['lib/wallet/UniClient.ts'],bundle:true,write:false,format:'esm',platform:'node',plugins:[{name:'test-boundaries',setup(b){
  b.onResolve({filter:/.*/},args=>args.kind==='entry-point'||args.path.includes('transactionResult')?undefined:{path:args.path,namespace:'fixture'});
  b.onLoad({filter:/.*/,namespace:'fixture'},args=>({contents:args.path==='./Wallet'?`export const createWallet=(name,arg,registry)=>globalThis.testWallet;`:args.path==='../utils/http'?`export const post=(...args)=>globalThis.testPost(...args);export const getTxByHash=(...args)=>globalThis.testGet(...args);`:noopModule,loader:'js'}));
@@ -23,14 +31,14 @@ test('actual client preserves wallet name and dispatches protected routing witho
  assert.equal(await new UniClient('Keplr',{}).execute('endpoint',tx()),'handled');assert.equal(signs,0);assert.equal(posts,0);
 });
 test('classic preparation and guards occur in order; original request is not mutated',async()=>{
- const order=[];globalThis.testWallet={sign:async t=>{order.push('sign');assert.equal(t.fee.gas,'2');return {marker:1};}};
+ const order=[];globalThis.testWallet={sign:async t=>{order.push('sign');assert.equal(t.fee.gas,'2');return signedTx(t.timeoutHeight);}};
  globalThis.testPost=async()=>{order.push('broadcast');return {tx_response:{code:0,txhash:'A'.repeat(64)}};};
- window.doraPqcTransactions={execute:async(_ctx,classic)=>classic(async stage=>{order.push('guard-'+stage);})};
+ window.doraPqcTransactions={execute:async(_ctx,classic)=>classic(async stage=>{order.push('guard-'+stage);if(stage==='sign')return '42';})};
  const original=tx();await new UniClient('Keplr',{}).execute('endpoint',original,undefined,async t=>{order.push('prepare');t.fee.gas='2';});
  assert.deepEqual(order,['prepare','guard-sign','sign','guard-broadcast','broadcast']);assert.equal(original.fee.gas,'1');
 });
 test('guard failure never broadcasts and unknown transport errors propagate once',async()=>{
- let posts=0;globalThis.testWallet={sign:async()=>({marker:1})};globalThis.testPost=async()=>{posts++;throw Error('502');};
+ let posts=0;globalThis.testWallet={sign:async()=>signedTx()};globalThis.testPost=async()=>{posts++;throw Error('502');};
  window.doraPqcTransactions={execute:async(_ctx,classic)=>classic(async stage=>{if(stage==='broadcast')throw Error('policy changed');})};
  await assert.rejects(new UniClient('Keplr',{}).execute('endpoint',tx()),/policy changed/);assert.equal(posts,0);
  delete window.doraPqcTransactions;await assert.rejects(new UniClient('Keplr',{}).execute('endpoint',tx()),/outcome unknown/);assert.equal(posts,1);
@@ -53,7 +61,7 @@ test('standalone broadcast records the local hash before transport and blocks re
 });
 test('wrong hash or malformed rejection cannot clear the pending journal',async()=>{
  for(const response of [{txhash:'B'.repeat(64),code:0,height:'42'}, {txhash:'A'.repeat(64),code:null}, {txhash:'B'.repeat(64),code:11}]){
-  map.clear();window={};globalThis.testWallet={sign:async()=>({marker:1})};globalThis.testPost=async()=>({tx_response:response});
+  map.clear();window={};globalThis.testWallet={sign:async()=>signedTx()};globalThis.testPost=async()=>({tx_response:response});
   await assert.rejects(new UniClient('Keplr',{}).execute('endpoint',tx()),e=>e.txhash==='A'.repeat(64));assert.equal(map.size,1);
  }
 });
@@ -69,7 +77,7 @@ test('cancellation during preparation or wallet approval stops subsequent signin
 });
 test('cancellation after broadcast preserves the hash for reconciliation',async()=>{
  map.clear();window={};const gate=deferred();let active=true;
- globalThis.testWallet={sign:async()=>({marker:1})};globalThis.testPost=async()=>{await gate.promise;throw Error('timeout');};
+ globalThis.testWallet={sign:async()=>signedTx()};globalThis.testPost=async()=>{await gate.promise;throw Error('timeout');};
  const pending=new UniClient('Keplr',{}).execute('endpoint',tx(),undefined,undefined,undefined,{assertActive(){if(!active)throw Error('cancelled');}});
  await new Promise(r=>setImmediate(r));active=false;gate.resolve();
  await assert.rejects(pending,e=>e.txhash==='A'.repeat(64));assert.equal(map.size,1);
@@ -89,8 +97,19 @@ test('a matched included receipt resolves the old operation without creating ano
 });
 
 test('cancellation after host reservation reports that no broadcast was attempted',async()=>{
- map.clear();let active=true,posts=0;globalThis.testWallet={sign:async()=>({marker:1})};globalThis.testPost=async()=>{posts++;};
+ map.clear();let active=true,posts=0;globalThis.testWallet={sign:async()=>signedTx()};globalThis.testPost=async()=>{posts++;};
  window={doraPqcTransactions:{execute:async(_context,classic)=>classic(async stage=>{if(stage==='broadcast')active=false;})}};
  await assert.rejects(new UniClient('Keplr',{}).execute('endpoint',tx(),undefined,undefined,undefined,{assertActive(){if(!active)throw Error('cancelled');}}),e=>e.code==='BROADCAST_NOT_ATTEMPTED');
+ assert.equal(posts,0);assert.equal(map.size,0);
+});
+
+test('a wallet returning a different deadline cannot enter broadcast',async()=>{
+ map.clear();let posts=0;
+ globalThis.testWallet={sign:async t=>{assert.equal(t.timeoutHeight,42n);return signedTx(43n);}};
+ globalThis.testPost=async()=>{posts++;};
+ window={doraPqcTransactions:{execute:(_ctx,classic)=>classic(async stage=>{
+  assert.equal(stage,'sign');return '42';
+ })}};
+ await assert.rejects(new UniClient('Keplr',{}).execute('endpoint',tx()),/deadline differs/);
  assert.equal(posts,0);assert.equal(map.size,0);
 });

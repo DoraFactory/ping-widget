@@ -437,47 +437,47 @@ async function doDeposit() {
     const assertActive = () => { if (!open.value || revision !== operationRevision) throw Error('Operation cancelled before broadcast'); };
     sending.value = true;
 
-    const address = localAddress(sender.value.cosmosAddress);
-
-    if (!swapIn.value || !address) return;
-
-    const chainId = await getChainId(props.endpoint);
-    const acc = await getAccount(props.endpoint, address);
-    const timeout = Date.now() + 3600000;
-    const amount = new BigNumber(depositAmount.value || '0').times(new BigNumber(10).pow(swapIn.value.decimals));
-    if (!amount.isFinite() || !amount.isInteger() || !amount.gt(0)) { sending.value = false; error.value = 'Invalid token amount'; return; }
-    const tx = {
-        chainId,
-        signerAddress: address,
-        messages: [
-            {
-                typeUrl: '/ibc.applications.transfer.v1.MsgTransfer',
-                value: {
-                    sourcePort: 'transfer',
-                    sourceChannel: localSourceChannelID.value || '',
-                    token: {
-                        amount: amount.toFixed(0),
-                        denom: swapIn.value.denom,
-                    },
-                    sender: address,
-                    receiver: osmoAddress(address),
-                    timeoutTimestamp: `${timeout}000000`,
-                },
-            },
-        ],
-        fee: {
-            gas: '200000',
-            amount: [{ amount: '5000', denom: swapIn.value.denom }],
-        },
-        memo: '',
-        signerData: {
-            chainId,
-            accountNumber: parseAccountNumber(acc.account.account_number),
-            sequence: parseSequence(acc.account.sequence),
-        },
-    };
-
     try {
+        const address = localAddress(sender.value.cosmosAddress);
+
+        if (!swapIn.value || !address) return;
+
+        const chainId = await getChainId(props.endpoint);
+        const acc = await getAccount(props.endpoint, address);
+        const timeout = Date.now() + 3600000;
+        const amount = new BigNumber(depositAmount.value || '0').times(new BigNumber(10).pow(swapIn.value.decimals));
+        if (!amount.isFinite() || !amount.isInteger() || !amount.gt(0)) { error.value = 'Invalid token amount'; return; }
+        const tx = {
+            chainId,
+            signerAddress: address,
+            messages: [
+                {
+                    typeUrl: '/ibc.applications.transfer.v1.MsgTransfer',
+                    value: {
+                        sourcePort: 'transfer',
+                        sourceChannel: localSourceChannelID.value || '',
+                        token: {
+                            amount: amount.toFixed(0),
+                            denom: swapIn.value.denom,
+                        },
+                        sender: address,
+                        receiver: osmoAddress(address),
+                        timeoutTimestamp: `${timeout}000000`,
+                    },
+                },
+            ],
+            fee: {
+                gas: '200000',
+                amount: [{ amount: '5000', denom: swapIn.value.denom }],
+            },
+            memo: '',
+            signerData: {
+                chainId,
+                accountNumber: parseAccountNumber(acc.account.account_number),
+                sequence: parseSequence(acc.account.sequence),
+            },
+        };
+
         const client = new UniClient(sender.value.wallet || WalletName.Keplr, { chainId });
 
         //   console.log("gasInfo:", gasInfo)
@@ -501,11 +501,11 @@ async function doDeposit() {
             }, 6000);
         }
     } catch (e) {
-        sending.value = false;
         error.value = e;
         if (!(e as any)?.txhash) setTimeout(() => (error.value = ''), 5000);
+    } finally {
+        sending.value = false;
     }
-    sending.value = false;
 }
 
 // withdraw logic
@@ -525,6 +525,7 @@ const disableWithdraw = computed(() => {
     return true;
 });
 async function doWithdraw() {
+    if (sending.value) return;
     sending.value = true;
     try {
         const latest = await getLatestBlock(OSMOSIS_REST);
@@ -595,10 +596,10 @@ async function doWithdraw() {
             if (response.rawLog) error.value = response.rawLog;
         }
     } catch (err) {
-        error.value = err
+        error.value = err;
+    } finally {
+        sending.value = false;
     }
-
-    sending.value = false;
 }
 
 async function connect() {

@@ -72,8 +72,10 @@ export class UniClient {
                     if (checkpoint) {
                         const signers = AuthInfo.decode(raw.authInfoBytes).signerInfos;
                         if (signers.length !== 1) throw Error('Expected a single transaction signer');
-                        await checkpoint('broadcast', { hash, sequence: signers[0].sequence.toString(),
-                            timeoutHeight: TxBody.decode(raw.bodyBytes).timeoutHeight.toString() });
+                        const timeoutHeight = TxBody.decode(raw.bodyBytes).timeoutHeight.toString();
+                        if (typeof deadline === 'string' && timeoutHeight !== deadline)
+                            throw Error('Signed transaction deadline differs from the approved height');
+                        await checkpoint('broadcast', {hash, sequence: signers[0].sequence.toString(), timeoutHeight});
                     }
                     assertActive();
                     storage?.setItem(key, JSON.stringify({owner: tx.signerAddress, chainId: tx.chainId, txhash: hash}));

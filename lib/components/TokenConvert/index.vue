@@ -336,6 +336,7 @@ const outAmount = computed(() => {
 });
 
 async function doSwap() {
+    if (sending.value) return;
     sending.value = true;
     try {
         const latest = await getLatestBlock(OSMOSIS_REST);
@@ -403,8 +404,9 @@ async function doSwap() {
         }
     } catch (err) {
         error.value = err;
+    } finally {
+        sending.value = false;
     }
-    sending.value = false;
 }
 
 // deposit logic

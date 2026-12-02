@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { ComputedRef, PropType, computed, onMounted, ref } from 'vue';
+import { PropType, computed, ref } from 'vue';
 import { getStakingParam, getDenomTraces } from '../../../utils/http';
 import { Coin, CoinMetadata } from '../../../utils/type';
 import ChainRegistryClient from '@ping-pub/chain-registry-client';
@@ -17,7 +17,6 @@ const props = defineProps({
     params: String,
 });
 const params = computed(() => JSON.parse(props.params || "{}"))
-const chainName = params.value.chain_name;
 
 const amount = ref('');
 const amountDenom = ref('');
@@ -25,9 +24,12 @@ const recipient = ref('');
 const denom = ref('');
 const dest = ref('');
 const chains = ref([] as IBCPath[]);
-const sourceChain = ref(
-    {} as { channel_id: string; port_id: string } | undefined
-);
+const sourceChain = ref<{ channel_id: string; port_id: string }>();
+const loadingDestinations = ref(false);
+const destinationError = ref('');
+const routeError = ref('');
+let routeRevision = 0;
+let listRevision = 0;
 const ibcDenomTraces = ref(
     {} as Record<string, { path: string; base_denom: string }>
 );
@@ -54,45 +56,48 @@ const msgs = computed(() => {
         },
     ];
 });
-const destDisabled = computed(() => {
-    const disable = denom.value.startsWith('ibc/');
-    if (disable) dest.value = '';
-    return disable;
+const returningVoucher = computed(() => denom.value.startsWith('ibc/'));
+const destinationHint = computed(() => {
+    if (routeError.value) return routeError.value;
+    if (returningVoucher.value) return sourceChain.value ? 'Return channel from the token trace.' : 'Checking the return channel…';
+    if (loadingDestinations.value) return 'Loading IBC destinations…';
+    return destinationError.value || (!chains.value.length ? 'No IBC destination is listed for this network.' : '');
 });
 
-function selectDest() {
-    client.fetchIBCPathInfo(dest.value).then((info) => {
-        if (info.chain_1.chain_name === chainName) {
-            sourceChain.value = info.channels.find(
-                (x) => x.chain_1.port_id === 'transfer'
-            )?.chain_1;
-        } else {
-            sourceChain.value = info.channels.find(
-                (x) => x.chain_2.port_id === 'transfer'
-            )?.chain_2;
-        }
-    });
+async function selectDest() {
+    const revision = ++routeRevision;
+    sourceChain.value = undefined;
+    routeError.value = '';
+    if (!dest.value) return;
+    try {
+        const info = await client.fetchIBCPathInfo(dest.value);
+        if (revision !== routeRevision) return;
+        const name = params.value.chain_name;
+        const side = info.chain_1.chain_name === name ? 'chain_1' : info.chain_2.chain_name === name ? 'chain_2' : undefined;
+        const channel = side && info.channels.find(x => x[side].port_id === 'transfer')?.[side];
+        if (!channel?.channel_id) throw Error();
+        sourceChain.value = channel;
+    } catch {
+        if (revision === routeRevision) routeError.value = 'Could not verify the selected IBC channel.';
+    }
 }
 
-function updateIBCToken() {
-    const hash = String(denom.value).replace('ibc/', '');
-    if (!denom.value.startsWith('ibc/')) return;
-    if (ibcDenomTraces.value[denom.value]) {
-        const trace = ibcDenomTraces.value[denom.value];
-        const split = trace.path.split('/');
-        sourceChain.value = {
-            channel_id: split[1],
-            port_id: split[0],
-        };
-    } else {
-        getDenomTraces(props.endpoint, hash).then((trace) => {
-            ibcDenomTraces.value[denom.value] = trace.denom_trace;
-            const split = trace.denom_trace.path.split('/');
-            sourceChain.value = {
-                channel_id: split[1],
-                port_id: split[0],
-            };
-        });
+async function updateIBCToken() {
+    dest.value = '';
+    const revision = ++routeRevision;
+    sourceChain.value = undefined;
+    routeError.value = '';
+    if (!returningVoucher.value) return;
+    const token = denom.value;
+    try {
+        const trace = ibcDenomTraces.value[token] ?? (await getDenomTraces(props.endpoint, token.slice(4))).denom_trace;
+        if (revision !== routeRevision) return;
+        const [port_id, channel_id] = trace.path.split('/');
+        if (port_id !== 'transfer' || !/^channel-\d+$/.test(channel_id)) throw Error();
+        ibcDenomTraces.value[token] = trace;
+        sourceChain.value = { port_id, channel_id };
+    } catch {
+        if (revision === routeRevision) routeError.value = 'Could not verify the return channel for this token.';
     }
 }
 
@@ -149,13 +154,24 @@ const isValid = computed(() => {
 });
 
 function initial() {
+    const revision = ++listRevision;
+    loadingDestinations.value = true;
+    destinationError.value = '';
+    chains.value = [];
+    dest.value = '';
+    sourceChain.value = undefined;
+    routeError.value = '';
+    ++routeRevision;
     client.fetchIBCPaths().then((paths) => {
-        chains.value = paths.filter((x) => x.path.indexOf(chainName) > -1);
-    });
+        if (revision !== listRevision) return;
+        chains.value = paths.filter(x => x.from === params.value.chain_name || x.to === params.value.chain_name);
+    }).catch(() => {
+        if (revision === listRevision) destinationError.value = 'Could not load IBC destinations. Reopen the form to try again.';
+    }).finally(() => { if (revision === listRevision) loadingDestinations.value = false; });
 
     getStakingParam(props.endpoint).then((x) => {
-        denom.value = x.params.bond_denom;
-    });
+        if (revision === listRevision && !denom.value) denom.value = x.params.bond_denom;
+    }).catch(() => { /* The user can select any token in the balances list. */ });
 }
 
 function formatDenom(v: any) {
@@ -172,6 +188,7 @@ defineExpose({ msgs, isValid, initial });
             </label>
             <input
                 :value="sender"
+                readonly
                 type="text"
                 class="text-gray-600 dark:text-white input border !border-gray-300 dark:!border-gray-600"
             />
@@ -207,13 +224,15 @@ defineExpose({ msgs, isValid, initial });
                 v-model="dest"
                 class="select select-bordered capitalize dark:text-white"
                 @change="selectDest"
-                :disabled="destDisabled"
+                :disabled="returningVoucher || !chains.length"
+                aria-describedby="ibc-destination-hint"
             >
                 <option value="">Select Destination</option>
                 <option v-for="v in chains" :value="v.path">
                     {{ v.from === params.chain_name ? v.to : v.from }}
                 </option>
             </select>
+            <p id="ibc-destination-hint" role="status" class="mt-1 text-sm text-gray-700 dark:text-gray-300">{{ destinationHint }}</p>
         </div>
         <div class="form-control">
             <label class="label">

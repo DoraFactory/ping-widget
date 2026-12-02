@@ -416,7 +416,7 @@ onUnmounted(invalidateDialog);
                             <button class="btn btn-sm mt-3" @click="initData()">Retry loading</button>
                         </div>
                         <component :is="msgType" :key="[type, sender, endpoint, props.params].join('|')" ref="msgBox" :endpoint="endpoint" :sender="sender" :balances="balance" :balance-ready="balanceReady"
-                            :metadata="metadatas" :params="props.params" />
+                            :metadata="metadatas" :params="props.params" @input="view === 'input' && (error = '')" />
                         <form class="space-y-6" action="#" method="POST">
                             <div :class="advance ? '' : 'hidden'">
                                 <p v-if="feeMode !== 'manual'" class="py-2 text-sm" role="status">{{ feeHint }}</p>
@@ -499,7 +499,7 @@ onUnmounted(invalidateDialog);
                             <div v-else :class="pending ? 'my-5 text-center text-lg text-amber-600' : 'my-5 text-center text-lg text-green-500'">
                                 {{ msg }}
                             </div>
-                            <div v-if="!pending" class="overflow-hidden h-5 mb-2 text-xs flex rounded bg-green-100">
+                            <div v-if="!pending && !error" class="overflow-hidden h-5 mb-2 text-xs flex rounded bg-green-100">
                                 <div :style="`width: ${step}%`"
                                     class="shadow-none flex flex-col text-center whitespace-nowrap text-white justify-center bg-green-400">
                                 </div>
@@ -511,18 +511,18 @@ onUnmounted(invalidateDialog);
                                         {{ pending ? 'Waiting for confirmation' : error ? 'Failed' : 'Confirmed' }}
                                     </span>
                                 </div>
-                                <div v-if="!pending" class="text-right">
+                                <div v-if="!pending && !error" class="text-right">
                                     <span class="text-xs font-semibold inline-block text-gray-600 dark:text-white">
                                         {{ step }}%
                                     </span>
                                 </div>
                             </div>
                         </div>
-                        <p class="text-xs break-all">Transaction hash: {{ hash }}</p>
+                        <p class="text-sm break-all text-gray-700 dark:text-gray-100">Transaction hash: {{ hash }}</p>
                         <button v-if="pending && delay >= 5" class="btn btn-sm" @click="showResult(hash)">Check status</button>
-                        <label class="mt-10 flex justify-center text-sm" @click="viewTransaction">
+                        <button type="button" class="mt-6 btn btn-outline w-full text-sm text-gray-700 dark:text-gray-100" @click="viewTransaction">
                             <span>View Transaction</span>
-                        </label>
+                        </button>
                     </div>
                 </div>
             </label>

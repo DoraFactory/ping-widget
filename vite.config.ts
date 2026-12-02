@@ -52,8 +52,9 @@ export default defineConfig({
             },
             plugins: [
                 nodePolyfills({
-                    process: true,
-                    buffer: true,
+                    // Browser paths must not expose or depend on the build host.
+                    // The plugin otherwise resolves __dirname relative to '/'.
+                    baseDir: __dirname,
                 }),
                 inject({ Buffer: ['buffer', 'Buffer'] }),
             ],

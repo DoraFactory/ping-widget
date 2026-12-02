@@ -30,6 +30,8 @@
     "dev": "vite",
     "serve": "vite",
     "build": "node --max_old_space_size=8192 ./node_modules/.bin/vite build",
+    "test": "node --test tests/*.test.mjs",
+    "check:reproducible": "node scripts/check-reproducible-build.mjs",
     "preview": "vite preview",
     "trypublish": "npm publish || true"
   },

@@ -299,7 +299,14 @@ async function sendTx() {
         if (!active()) return;
         // A resumed pending result is supplied by the coordinator's saved journal.
         if (!attemptedHash && response.broadcastUnknown) attemptedHash = response.tx_response.txhash.toUpperCase();
-        transactionResult(response.tx_response, attemptedHash);
+        // The coordinator cannot assign a result code until inclusion. Only
+        // poll the locally known hash; keep node receipt validation strict.
+        if (response.tx_response.state === 'pending') {
+            if (!/^[0-9A-F]{64}$/.test(attemptedHash) ||
+                response.tx_response.txhash.toUpperCase() !== attemptedHash ||
+                response.tx_response.code !== undefined || response.tx_response.height !== undefined)
+                throw Error('Invalid pending transaction');
+        } else transactionResult(response.tx_response, attemptedHash);
         // show submitting view
         hash.value = response.tx_response.txhash
         if (response.tx_response.state === 'rejected') {

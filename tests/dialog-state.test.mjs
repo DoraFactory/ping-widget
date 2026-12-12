@@ -176,3 +176,12 @@ test('closing the dialog invalidates the lifecycle guard given to the coordinato
  const pending=f.api.sendTx();await f.flush();f.api.open.value=false;await f.flush();
  assert.throws(()=>lifecycle.assertActive(),/cancelled/);finish();await pending;assert.equal(f.events.length,0);
 });
+test('a pending coordinator hash without a result code is polled until inclusion',async()=>{
+ const hash='A'.repeat(64);
+ const f=fixture(async(...args)=>{args[5].onBroadcast(hash);return {tx_response:{txhash:hash,state:'pending'}};});
+ f.api.open.value=true;await f.flush();f.api.chainId.value='test-chain';f.api.feeDenom.value='peaka';f.api.msgBox.value={isValid:{ok:true},msgs:[]};
+ await f.api.sendTx();assert.equal(f.api.hash.value,hash);assert.equal(f.api.pending.value,true);
+ assert.equal(f.events.length,1);assert.equal(f.api.step.value,0);
+ f.tick();f.receipts[0]({tx_response:{txhash:hash,height:'123',code:0}});await f.flush();
+ assert.match(f.api.msg.value,/confirmed/);
+});

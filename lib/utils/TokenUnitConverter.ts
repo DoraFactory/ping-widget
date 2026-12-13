@@ -33,15 +33,18 @@ export class TokenUnitConverter {
     }
     // Transaction messages require an exact positive integer in the selected base denom.
     transactionCoin(baseDenom: string, display: Coin): Coin | undefined {
-        if (!baseDenom || !display.denom || typeof display.amount !== 'string'
-            || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(display.amount)) return;
+        if (!baseDenom || !display.denom) return;
         const unit = this.metadata[baseDenom]?.denom_units.find(u => u.denom === display.denom);
         if (!unit && display.denom !== baseDenom) return;
-        const exponent = unit ? Number(unit.exponent) : 0;
+        const amount = TokenUnitConverter.transactionAmount(display.amount, unit ? Number(unit.exponent) : 0);
+        if (amount) return { amount, denom: baseDenom };
+    }
+    static transactionAmount(text: string, exponent: number): string | undefined {
+        if (typeof text !== 'string' || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(text)) return;
         if (!Number.isInteger(exponent) || exponent < 0 || exponent > 255) return;
-        const amount = new BigNumber(display.amount).shiftedBy(exponent);
+        const amount = new BigNumber(text).shiftedBy(exponent);
         if (!amount.isFinite() || !amount.isInteger() || !amount.gt(0)) return;
-        return { amount: amount.toFixed(0), denom: baseDenom };
+        return amount.toFixed(0);
     }
     displayToBase(baseDenom: string, display: Coin) {
         const meta = this.metadata[baseDenom]

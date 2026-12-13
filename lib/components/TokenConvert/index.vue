@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { parseAccountNumber, parseSequence } from "../../utils/accountNumber";
-import { computed, onMounted, onUnmounted, watch, ref } from 'vue';
+import { computed, onUnmounted, watch, ref, shallowRef } from 'vue';
 import { Icon } from '@iconify/vue';
 import { fromBech32, toBech32, toHex } from '@cosmjs/encoding';
 import { sha256 } from '@cosmjs/crypto';
@@ -15,6 +15,7 @@ import {
     getBalance,
     getStakingParam,
     getOsmosisPools,
+    estimateSwapAmountIn,
     getLatestBlock,
     getChainId,
     getAccount,
@@ -31,8 +32,8 @@ import {
 import { Coin } from '../../utils/type';
 import { osmosis, ibc, getSigningOsmosisClient } from 'osmojs';
 import { tokens, type TokenConfig } from './tokens';
-import { decimal2percent } from '../../utils/format';
-import { StdFee, coin } from '@cosmjs/stargate';
+import { TokenUnitConverter } from '../../utils/TokenUnitConverter';
+import type { StdFee } from '@cosmjs/stargate';
 import Long from 'long';
 import BigNumber from 'bignumber.js';
 import { UniClient } from '../../wallet/UniClient';
@@ -73,13 +74,20 @@ const localCoinInfo = ref([] as Asset[]);
 const swapIn = ref({} as TokenConfig | undefined);
 const swapOut = ref({} as TokenConfig | undefined);
 const amountIn = ref('');
-const allPools = ref([] as any[]);
+interface SwapPool {
+    id: string;
+    pool_assets?: { token: Coin }[];
+    total_shares: Coin;
+    pool_params?: { swap_fee: string };
+}
+const allPools = ref<SwapPool[]>([]);
 const client = new ChainRegistryClient();
 
 // swap logic
 
 async function initData() {
     error.value = ''; //reset error
+    amountIn.value = depositAmount.value = withdrawAmount.value = '';
     sender.value = readWallet(props.hdPath);
     if (!sender.value.cosmosAddress) {
         view.value = 'connect';
@@ -89,18 +97,25 @@ async function initData() {
         view.value = 'swap';
         localChainInfo.value = {} as Chain;
         localCoinInfo.value = [];
-        recipient.value = localAddress(sender.value.cosmosAddress)
-        await client
-            .fetchChainInfo(props.chainName)
-            .then((res) => {
-                localChainInfo.value = res;
-                if (Number(res.slip44) !== 118) {
-                    error.value === `Coin type ${res.slip44} is not supported`;
-                }
-            })
-            .catch(() => {
-                error.value = 'Not found IBC Path';
-            });
+        recipient.value = '';
+        localBalances.value = [];
+        osmoBalances.value = [];
+        allPools.value = [];
+        defaultDenom.value = '';
+        osmosisPathInfo.value = {} as IBCInfo;
+        const revision = operationRevision;
+        const info = await client.fetchChainInfo(props.chainName).catch(() => undefined);
+        if (!open.value || revision !== operationRevision) return;
+        if (!info?.bech32_prefix) {
+            error.value = 'Unable to verify the destination network.';
+            return;
+        }
+        if (info.slip44 != null && Number(info.slip44) !== 118) {
+            error.value = `Coin type ${info.slip44} is not supported`;
+            return;
+        }
+        localChainInfo.value = info;
+        recipient.value = localAddress(sender.value.cosmosAddress);
         getBalance(OSMOSIS_REST, osmoAddress(sender.value.cosmosAddress)).then(
             (res) => {
                 osmoBalances.value = res.balances.filter(
@@ -156,23 +171,23 @@ function localAddress(addr?: string) {
     return toBech32(prefix, data);
 }
 
-function showBalance(denom?: string, decimal = 0) {
-    const bal = osmoBalances.value.find((x) => x.denom === denom || '');
-    if (bal) {
-        return Number(bal.amount) / 10 ** decimal;
-    }
-    return 0;
+function displayAmount(amount: string, decimals: number) {
+    return new BigNumber(amount).shiftedBy(-decimals).toFixed();
 }
 
-function findlocalCoinDecimal(denom: string) {
-    const localCoin = localCoinInfo.value.find((x) => x.base === denom);
-    if (localCoin) {
-        const unit = localCoin.denom_units.find(
-            (x) => x.denom === localCoin.symbol.toLowerCase()
-        );
-        if (unit) return unit.exponent;
+function showBalance(denom?: string, decimals = 0, balances = osmoBalances.value) {
+    const amount = balances.find(x => x.denom === denom)?.amount;
+    return typeof amount === 'string' && /^\d+$/.test(amount) ? displayAmount(amount, decimals) : '0';
+}
+
+function checkedAmount(text: string, token: TokenConfig | undefined, local = false) {
+    if (!token) return;
+    const denom = local ? token.denom : token.ibcDenom;
+    const balance = (local ? localBalances : osmoBalances).value.find(x => x.denom === denom)?.amount;
+    const amount = TokenUnitConverter.transactionAmount(text, token.decimals);
+    if (amount && typeof balance === 'string' && /^\d+$/.test(balance) && new BigNumber(amount).lte(balance)) {
+        return { denom, amount };
     }
-    return 0;
 }
 
 function findTokenUrl(coinInfo?: Asset) {
@@ -196,6 +211,10 @@ const localTokenOnOsmosis = computed(() => {
         osmosisPathInfo.value.chain_1?.chain_name === 'osmosis'
             ? channel?.chain_1.channel_id
             : channel?.chain_2.channel_id;
+    const localCoin = localCoinInfo.value.find(x => x.base === defaultDenom.value);
+    const unit = localCoin?.denom_units.find(x => x.denom === localCoin.display);
+    if (!channelId || !localCoin || !unit || !Number.isInteger(unit.exponent) ||
+        unit.exponent < 0 || unit.exponent > 255) return [];
     const ibcDenom = toHex(
         sha256(
             new TextEncoder().encode(
@@ -203,14 +222,14 @@ const localTokenOnOsmosis = computed(() => {
             )
         )
     ).toUpperCase();
-    return localCoinInfo.value?.map((localCoin) => ({
+    return [{
         denom: defaultDenom.value,
         symbol: localCoin.symbol || '',
         ibcDenom: `ibc/${ibcDenom}`,
         sourceChannelId: channelId,
-        decimals: findlocalCoinDecimal(defaultDenom.value),
+        decimals: unit.exponent,
         coinImageUrl: findTokenUrl(localCoin),
-    }));
+    }];
 });
 
 const localSourceChannelID = computed(() => {
@@ -260,12 +279,12 @@ const outTokens = computed(() => {
     }
 });
 
-function selectInput(v) {
+function selectInput(v: TokenConfig) {
     swapIn.value = v;
     amountIn.value = '';
 }
 
-function selectOutput(v) {
+function selectOutput(v: TokenConfig) {
     swapOut.value = v;
     amountIn.value = '';
 }
@@ -273,106 +292,83 @@ function selectOutput(v) {
 const pool = computed(() => {
     // find the available pools and sort by liquidity depth
     const a = allPools.value
-        .filter(
-            (x) =>
-                x.pool_assets?.findIndex(
-                    (a) => a.token.denom === swapIn.value?.ibcDenom
-                ) > -1
-        )
-        .filter(
-            (x) =>
-                x.pool_assets?.findIndex(
-                    (a) => a.token.denom === swapOut.value?.ibcDenom
-                ) > -1
-        )
+        .filter(x => x.pool_assets?.some(a => a.token.denom === swapIn.value?.ibcDenom))
+        .filter(x => x.pool_assets?.some(a => a.token.denom === swapOut.value?.ibcDenom))
         .sort(
             (a, b) =>
-                Number(b.total_shares.amount) - Number(a.total_shares.amount)
+                new BigNumber(b.total_shares.amount).comparedTo(a.total_shares.amount) ?? 0
         );
-    // console.log(a)
     return a.length > 0 ? a[0] : null;
 });
 
 function switchDirection() {
+    amountIn.value = '';
     direction.value = direction.value === 'buy' ? 'sell' : 'buy';
 }
 
-const disabled = computed(() => {
-    const amount = Number(amountIn.value || 0);
-    if (amount <= 0 || outAmount.value <= 0) return true;
-    const token = swapIn.value;
-    const b = osmoBalances.value.find((x) => x.denom === token?.ibcDenom || '');
-    if (b && token) {
-        return Number(b.amount) < amount * 10 ** token.decimals;
-    }
-    return true;
+// The pool manager quotes this specific route using base-unit integers, including
+// the pool's actual weights and fee. Never derive a limit from a displayed price.
+const swapRequest = computed(() => {
+    if (!open.value || view.value !== 'swap') return;
+    const tokenIn = checkedAmount(amountIn.value, swapIn.value);
+    const out = swapOut.value;
+    const poolId = pool.value?.id;
+    if (!tokenIn || !out?.ibcDenom || tokenIn.denom === out.ibcDenom ||
+        typeof poolId !== 'string' || !/^[1-9]\d*$/.test(poolId) || BigInt(poolId) > 18446744073709551615n) return;
+    return { tokenIn, tokenOutDenom: out.ibcDenom, decimals: out.decimals, poolId };
 });
 
-const outAmount = computed(() => {
-    // tokenBalanceOut * [1 - { tokenBalanceIn / (tokenBalanceIn + (1 - swapFee) * tokenAmountIn)} ^ (tokenWeightIn / tokenWeightOut)]
-    const p = pool.value;
-    if (p) {
-        const tokenBalanceOut = p.pool_assets?.find(
-            (x) => x.token.denom === swapOut.value?.ibcDenom
-        );
-        const tokenBalanceIn = p.pool_assets?.find(
-            (x) => x.token.denom === swapIn.value?.ibcDenom
-        );
-        if (tokenBalanceIn && tokenBalanceOut) {
-            const balanceOut = Number(tokenBalanceOut.token.amount);
-            const balanceIn = Number(tokenBalanceIn.token.amount);
-            const weightOut = Number(tokenBalanceOut.weight);
-            const weightIn = Number(tokenBalanceIn.weight);
-            const swapFee = Number(p.pool_params.swap_fee);
-            const amount = Number(amountIn.value) * (1 - swapFee);
-            const out =
-                balanceOut *
-                (1 -
-                    balanceIn / (balanceIn + amount) ** (weightIn / weightOut));
-            return out;
+const quote = shallowRef<{ amount: string; minimum: string }>();
+const quoteError = ref('');
+watch(swapRequest, (request, _, cleanup) => {
+    quote.value = undefined;
+    quoteError.value = '';
+    if (!request) return;
+    const cancel = new AbortController();
+    const timer = setTimeout(async () => {
+        try {
+            const amount = await estimateSwapAmountIn(OSMOSIS_REST, request.poolId, request.tokenIn, request.tokenOutDenom, cancel);
+            if (request !== swapRequest.value || cancel.signal.aborted) return;
+            // Round up so the limit cannot allow more than 1% slippage, even on dust.
+            const minimum = new BigNumber(amount).times(99).shiftedBy(-2).toFixed(0, BigNumber.ROUND_CEIL);
+            quote.value = { amount, minimum };
+        } catch {
+            if (request === swapRequest.value) quoteError.value = 'Quote unavailable. Edit the amount to retry.';
         }
-    }
-    return 0;
-});
+    }, 350);
+    cleanup(() => { clearTimeout(timer); cancel.abort(); });
+}, { flush: 'sync' });
+
+const disabled = computed(() => sending.value || !quote.value);
+const swapFee = computed(() => new BigNumber(pool.value?.pool_params?.swap_fee ?? '0').shiftedBy(2).toFixed());
 
 async function doSwap() {
-    if (sending.value) return;
+    const request = swapRequest.value;
+    const current = quote.value;
+    if (sending.value || !request || !current) return;
+    const revision = operationRevision;
+    const active = () => revision === operationRevision && request === swapRequest.value && current === quote.value;
     sending.value = true;
     try {
         const latest = await getLatestBlock(OSMOSIS_REST);
-
+        if (!active()) return;
         const stargateClient = await getSigningOsmosisClient({
             rpcEndpoint: OSMOSIS_RPC,
             // @ts-ignore
             signer: window.getOfflineSigner(latest.block.header.chain_id),
         });
         const address = osmoAddress(sender.value.cosmosAddress);
-
-        if (!swapIn.value || !swapOut.value || !address) return;
-        const { swapExactAmountIn } =
-            osmosis.gamm.v1beta1.MessageComposer.withTypeUrl;
-
-        const amount = Number(amountIn.value || 0);
+        if (!active() || !address) return;
+        const { swapExactAmountIn } = osmosis.gamm.v1beta1.MessageComposer.withTypeUrl;
         const msg = swapExactAmountIn({
             sender: address,
-            routes: [
-                {
-                    poolId: Long.fromNumber(pool.value.id),
-                    tokenOutDenom: swapOut.value.ibcDenom,
-                },
-            ],
-            tokenIn: {
-                amount: (amount * 10 ** swapIn.value.decimals).toFixed(),
-                denom: swapIn.value.ibcDenom,
-            },
-            tokenOutMinAmount: (
-                outAmount.value *
-                0.99 *
-                10 ** swapOut.value.decimals
-            ).toFixed(), // slippage: 1%
+            routes: [{ poolId: Long.fromString(request.poolId, true), tokenOutDenom: request.tokenOutDenom }],
+            tokenIn: request.tokenIn,
+            tokenOutMinAmount: current.minimum,
         });
 
         const gas = await stargateClient.simulate(address, [msg], '');
+        if (!active()) return;
 
         const fee: StdFee = {
             amount: [
@@ -403,7 +399,7 @@ async function doSwap() {
             if (response.rawLog) error.value = response.rawLog;
         }
     } catch (err) {
-        error.value = err;
+        error.value = err instanceof Error ? err.message : String(err);
     } finally {
         sending.value = false;
     }
@@ -412,31 +408,18 @@ async function doSwap() {
 // deposit logic
 const depositAmount = ref('');
 
-function showLocalBalance(denom = '', decimals = 0) {
-    const b = localBalances.value?.find((x) => x.denom === denom);
-    if (b) {
-        return Number(b.amount) / 10 ** decimals;
-    }
-    return 0;
-}
-const disableDeposit = computed(() => {
-    const token = swapIn.value;
-    if (token) {
-        const b = localBalances.value?.find((x) => x.denom === token.denom);
-        if (b) {
-            const amount = Number(depositAmount.value || 0);
-            return (
-                amount <= 0 || Number(b.amount) < amount * 10 ** token.decimals
-            );
-        }
-    }
-    return true;
-});
+const depositCoin = computed(() => checkedAmount(depositAmount.value, swapIn.value, true));
+const disableDeposit = computed(() => sending.value || !depositCoin.value || !localSourceChannelID.value);
 
 async function doDeposit() {
-    if (sending.value) return;
+    const token = depositCoin.value;
+    const sourceChannel = localSourceChannelID.value;
+    if (disableDeposit.value || !token || !sourceChannel) return;
     const revision = operationRevision;
-    const assertActive = () => { if (!open.value || revision !== operationRevision) throw Error('Operation cancelled before broadcast'); };
+    const assertActive = () => {
+        if (!open.value || revision !== operationRevision || token !== depositCoin.value || sourceChannel !== localSourceChannelID.value)
+            throw Error('Operation cancelled before broadcast');
+    };
     sending.value = true;
 
     try {
@@ -447,8 +430,7 @@ async function doDeposit() {
         const chainId = await getChainId(props.endpoint);
         const acc = await getAccount(props.endpoint, address);
         const timeout = Date.now() + 3600000;
-        const amount = new BigNumber(depositAmount.value || '0').times(new BigNumber(10).pow(swapIn.value.decimals));
-        if (!amount.isFinite() || !amount.isInteger() || !amount.gt(0)) { error.value = 'Invalid token amount'; return; }
+        assertActive();
         const tx = {
             chainId,
             signerAddress: address,
@@ -457,11 +439,8 @@ async function doDeposit() {
                     typeUrl: '/ibc.applications.transfer.v1.MsgTransfer',
                     value: {
                         sourcePort: 'transfer',
-                        sourceChannel: localSourceChannelID.value || '',
-                        token: {
-                            amount: amount.toFixed(0),
-                            denom: swapIn.value.denom,
-                        },
+                        sourceChannel,
+                        token,
                         sender: address,
                         receiver: osmoAddress(address),
                         timeoutTimestamp: `${timeout}000000`,
@@ -470,7 +449,7 @@ async function doDeposit() {
             ],
             fee: {
                 gas: '200000',
-                amount: [{ amount: '5000', denom: swapIn.value.denom }],
+                amount: [{ amount: '5000', denom: token.denom }],
             },
             memo: '',
             signerData: {
@@ -503,7 +482,7 @@ async function doDeposit() {
             }, 6000);
         }
     } catch (e) {
-        error.value = e;
+        error.value = e instanceof Error ? e.message : String(e);
         if (!(e as any)?.txhash && !(e as any)?.previousTxhash) setTimeout(() => (error.value = ''), 5000);
     } finally {
         sending.value = false;
@@ -512,26 +491,26 @@ async function doDeposit() {
 
 // withdraw logic
 const withdrawAmount = ref('');
-const recipient = ref(localAddress(sender.value.cosmosAddress))
-const disableWithdraw = computed(() => {
-    const token = swapOut.value;
-    if (token) {
-        const b = osmoBalances.value?.find((x) => x.denom === token.ibcDenom);
-        if (b) {
-            const amount = Number(withdrawAmount.value || 0);
-            return (
-                amount <= 0 || Number(b.amount) < amount * 10 ** token.decimals
-            );
-        }
-    }
-    return true;
+const recipient = ref('');
+const validRecipient = computed(() => {
+    try {
+        return fromBech32(recipient.value, 1023).prefix === localChainInfo.value.bech32_prefix;
+    } catch { return false; }
 });
+const withdrawCoin = computed(() => checkedAmount(withdrawAmount.value, swapOut.value));
+const disableWithdraw = computed(() => sending.value || !validRecipient.value || !withdrawCoin.value || !swapOut.value?.sourceChannelId);
 async function doWithdraw() {
-    if (sending.value) return;
+    const token = withdrawCoin.value;
+    const sourceChannel = swapOut.value?.sourceChannelId;
+    if (disableWithdraw.value || !token || !sourceChannel) return;
+    const revision = operationRevision;
+    const receiver = recipient.value;
+    const active = () => open.value && revision === operationRevision && token === withdrawCoin.value &&
+        sourceChannel === swapOut.value?.sourceChannelId && receiver === recipient.value && validRecipient.value;
     sending.value = true;
     try {
         const latest = await getLatestBlock(OSMOSIS_REST);
-
+        if (!active()) return;
         const stargateClient = await getSigningOsmosisClient({
             rpcEndpoint: OSMOSIS_RPC,
             // @ts-ignore
@@ -539,21 +518,17 @@ async function doWithdraw() {
         });
         const address = osmoAddress(sender.value.cosmosAddress);
 
-        if (!swapIn.value || !swapOut.value || !address) return;
+        if (!active() || !address) return;
 
         const timeout = Date.now() + 3600000;
-        const amount = Number(withdrawAmount.value || 0);
         const { transfer } =
             ibc.applications.transfer.v1.MessageComposer.withTypeUrl;
         const msg = transfer({
             sender: address,
-            sourceChannel: swapOut.value.sourceChannelId || '',
+            sourceChannel,
             sourcePort: 'transfer',
-            token: {
-                amount: (amount * 10 ** swapOut.value.decimals).toFixed(),
-                denom: swapOut.value.ibcDenom,
-            },
-            receiver: recipient.value,
+            token,
+            receiver,
             timeoutTimestamp: Long.fromString(`${timeout}000000`),
             timeoutHeight: {
                 revisionHeight: Long.fromNumber(0),
@@ -563,6 +538,7 @@ async function doWithdraw() {
         });
 
         const gas = await stargateClient.simulate(address, [msg], '');
+        if (!active()) return;
 
         const fee: StdFee = {
             amount: [
@@ -598,7 +574,7 @@ async function doWithdraw() {
             if (response.rawLog) error.value = response.rawLog;
         }
     } catch (err) {
-        error.value = err;
+        error.value = err instanceof Error ? err.message : String(err);
     } finally {
         sending.value = false;
     }
@@ -628,12 +604,12 @@ async function connect() {
                 }
             })
             .catch((e) => {
-                error.value = e;
+                error.value = e instanceof Error ? e.message : String(e);
             });
         initData();
         view.value = 'swap'
     } catch (e) {
-        error.value = e.message;
+        error.value = e instanceof Error ? e.message : String(e);
     }
     sending.value = false;
 }
@@ -741,8 +717,8 @@ function fetchTx(tx: string) {
                                 </div>
                             </div>
                         </div>
-                        <input v-model="amountIn" type="number" placeholder="1"
-                            class="input bg-transparent flex-1 h-14 text-right text-lg font-bold" />
+                        <input v-model="amountIn" type="text" inputmode="decimal" :disabled="sending" placeholder="1"
+                            class="input min-w-0 bg-transparent flex-1 h-14 text-right text-lg font-bold" />
                     </div>
 
                     <div class="flex items-center py-2 px-4 bg-gray-200 dark:bg-[#171721] rounded-bl-lg rounded-br-lg">
@@ -799,8 +775,8 @@ function fetchTx(tx: string) {
                                 </div>
                             </div>
                         </div>
-                        <div class="flex-1 w-0 text-xl text-right font-semibold text-gray-600 dark:text-gray-50 pr-4">
-                            {{ `≈ ${parseFloat(outAmount.toFixed(6))}` }}
+                        <div class="flex-1 w-0 text-right font-semibold text-gray-600 dark:text-gray-50 pr-4 break-all">
+                            {{ quote && swapRequest ? `≈ ${displayAmount(quote.amount, swapRequest.decimals)}` : '—' }}
                         </div>
                     </div>
 
@@ -821,14 +797,17 @@ function fetchTx(tx: string) {
                     </div>
 
                     <div class="px-4 mt-4">
+                        <p v-if="quoteError" class="text-error" role="alert">{{ quoteError }}</p>
+                        <div v-else-if="swapRequest" class="flex justify-between gap-2 text-sm mb-2" role="status">
+                            <span>Minimum received (1% slippage)</span>
+                            <span class="text-right break-all">{{ quote ? displayAmount(quote.minimum, swapRequest.decimals) + ' ' + swapOut?.symbol : 'Getting quote…' }}</span>
+                        </div>
                         <div class="flex items-center justify-between">
                             <div class="text-sm text-gray-600 dark:text-gray-400">
                                 Swap Fee
                             </div>
                             <div class="text-base text-gray-800 dark:text-gray-200">
-                                {{
-                                    decimal2percent(pool?.pool_params.swap_fee)
-                                }}%
+                                {{ swapFee }}%
                             </div>
                         </div>
                     </div>
@@ -870,17 +849,18 @@ function fetchTx(tx: string) {
                                 {{ swapIn?.symbol }}
                             </div>
                         </label>
-                        <input v-model="depositAmount" type="number" placeholder="1"
-                            class="input bg-transparent flex-1 h-14 text-right text-lg font-bold" />
+                        <input v-model="depositAmount" type="text" inputmode="decimal" :disabled="sending" placeholder="1"
+                            class="input min-w-0 bg-transparent flex-1 h-14 text-right text-lg font-bold" />
                     </div>
 
                     <div
                         class="flex flex-row-reverse items-center py-2 px-4 bg-gray-200 dark:bg-[#171721] rounded-bl-lg rounded-br-lg">
                         <div class="text-base font-semibold">
                             {{
-                                showLocalBalance(
+                                showBalance(
                                     swapIn?.denom,
-                                    swapIn?.decimals
+                                    swapIn?.decimals,
+                                    localBalances
                                 )
                             }}
                         </div>
@@ -939,8 +919,8 @@ function fetchTx(tx: string) {
                                 {{ swapOut?.symbol }}
                             </div>
                         </label>
-                        <input v-model="withdrawAmount" type="number" placeholder="1"
-                            class="input bg-transparent flex-1 h-14 text-right text-lg font-bold" />
+                        <input v-model="withdrawAmount" type="text" inputmode="decimal" :disabled="sending" placeholder="1"
+                            class="input min-w-0 bg-transparent flex-1 h-14 text-right text-lg font-bold" />
                     </div>
 
                     <div class="form-control">
@@ -948,13 +928,17 @@ function fetchTx(tx: string) {
                             <span class="label-text">Recipient on
                                 {{ localChainInfo.pretty_name }}</span>
                             <span class="lable-text">{{
-                                showLocalBalance(
+                                showBalance(
                                     swapOut?.denom,
-                                    swapOut?.decimals
+                                    swapOut?.decimals,
+                                    localBalances
                                 )
                             }}</span>
                         </label>
-                        <input v-model="recipient" type="text" class="input border border-gray-300 dark:border-gray-600" />
+                        <input v-model="recipient" type="text" :disabled="sending" class="input border border-gray-300 dark:border-gray-600" />
+                        <span v-if="recipient && !validRecipient" class="text-error text-sm mt-1">
+                            Enter a valid {{ localChainInfo.bech32_prefix }} address.
+                        </span>
                     </div>
                     <div v-if="error" class="text-error mt-3">
                         <span style="overflow-wrap:anywhere">{{ error }}</span>

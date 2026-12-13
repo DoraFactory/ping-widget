@@ -10,9 +10,10 @@ export function get(url: string) {
     pendingGets.set(url, pending);
     return pending;
 }
-async function readJson(url: string) {
+async function readJson(url: string, cancel?: AbortController) {
+    const timeout = cancel && setTimeout(() => cancel.abort(), 10000);
     try {
-        const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
+        const response = await fetch(url, { signal: cancel?.signal ?? AbortSignal.timeout(10000) });
         if (!response.ok) throw Object.assign(
             Error(`Network request failed (${response.status}). Please retry.`),
             { status: response.status }
@@ -22,6 +23,8 @@ async function readJson(url: string) {
         if (err?.name === 'AbortError' || err?.name === 'TimeoutError')
             throw Error('Network request timed out. Please retry.');
         throw err;
+    } finally {
+        if (timeout) clearTimeout(timeout);
     }
 }
 
@@ -164,9 +167,11 @@ export async function getOsmosisPools(endpoint: string) {
     const url = `${endpoint}/osmosis/gamm/v1beta1/pools?pagination.limit=1000`
     return get(url)
 }
-// https://lcd.osmosis.zone
-// /osmosis/gamm/v1beta1/{pool_id}/estimate/swap_exact_amount_in
-export async function estimateSwapAmountIn(endpoint: string, poolId: string, token: Coin) {
-    const url = `${endpoint}/osmosis/gamm/v1beta1/${poolId}/estimate/swap_exact_amount_in?token_in=${token.amount}${token.denom}`
-    return get(url)
+// Single-pool exact-in quotes and transaction messages both use base units.
+export async function estimateSwapAmountIn(endpoint: string, poolId: string, token: Coin, outDenom: string, cancel: AbortController) {
+    const query = new URLSearchParams({ token_in: token.amount + token.denom, token_out_denom: outDenom });
+    const data = await readJson(`${endpoint}/osmosis/poolmanager/v1beta1/${poolId}/estimate/single_pool_swap_exact_amount_in?${query}`, cancel);
+    const amount = data?.token_out_amount;
+    if (typeof amount !== 'string' || !/^[1-9]\d*$/.test(amount)) throw Error('Invalid swap quote');
+    return amount;
 }

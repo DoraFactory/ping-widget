@@ -43,7 +43,7 @@ export async function post(url: string, data: any) {
       return response.json() // parses JSON response into native JavaScript objects
 }
 
-function findField(obj: any, name: string) {
+function findField(obj: any, name: string): unknown {
 
     if(!obj) return undefined
 
@@ -78,18 +78,13 @@ export async function getChainId(endpoint: string): Promise<string> {
 
 export async function getAccount(endpoint: string, address: string) {
     const url = `${endpoint}/cosmos/auth/v1beta1/accounts/${address}`
-    try{
-        const res = await get(url)
-        return {
-            account: {
-                account_number: findField(res, "account_number"),
-                sequence: findField(res, "sequence")
-            }
-        }      
-    }catch(err) {
-        throw new Error(err)
+    const res = await get(url)
+    return {
+        account: {
+            account_number: findField(res, "account_number"),
+            sequence: findField(res, "sequence")
+        }
     }
-
 }
 
 export async function getBalance(endpoint: string, address: string): Promise<{balances: Coin[]}> {

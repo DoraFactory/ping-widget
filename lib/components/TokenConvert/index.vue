@@ -834,7 +834,7 @@ function fetchTx(tx: string) {
                     </div>
 
                     <div v-if="error" class="text-error mt-3">
-                        <span>{{ error }}.</span>
+                        <span style="overflow-wrap:anywhere">{{ error }}</span>
                     </div>
 
                     <div class="mt-5">
@@ -888,7 +888,7 @@ function fetchTx(tx: string) {
                     </div>
 
                     <div v-if="error" class="text-error mt-3">
-                        <span>{{ error }}.</span>
+                        <span style="overflow-wrap:anywhere">{{ error }}</span>
                     </div>
 
                     <div class="mt-5 flex">
@@ -957,7 +957,7 @@ function fetchTx(tx: string) {
                         <input v-model="recipient" type="text" class="input border border-gray-300 dark:border-gray-600" />
                     </div>
                     <div v-if="error" class="text-error mt-3">
-                        <span>{{ error }}.</span>
+                        <span style="overflow-wrap:anywhere">{{ error }}</span>
                     </div>
 
                     <div class="mt-5 flex">
@@ -992,7 +992,7 @@ function fetchTx(tx: string) {
                     </div>
 
                     <div v-if="error" class="text-error mt-3">
-                        <span>{{ error }}.</span>
+                        <span style="overflow-wrap:anywhere">{{ error }}</span>
                     </div>
 
                     <div class="mt-5">

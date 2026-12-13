@@ -95,6 +95,7 @@ const p = ref({} as { fees: Coin });
 const view = ref('input'); // input, submitting
 const open = ref(false);
 const error = ref('');
+const previousNotice = ref<{ title: string; detail: string; hash: string }>();
 const loading = ref(false);
 const pendingReads = ref<string[]>([]);
 const balanceReady = ref(false);
@@ -154,7 +155,7 @@ async function initData() {
     const revision = dialogRevision;
     const active = () => revision === dialogRevision && open.value;
     view.value = 'input';
-    error.value = ''; msg.value = ''; hash.value = '';
+    error.value = ''; msg.value = ''; hash.value = ''; previousNotice.value = undefined;
     progress.value = {title: '', description: ''};
     pending.value = false; delay.value = 0; step.value = 0;
     sending.value = false; advance.value = false; manualFeesEdited.value = false;
@@ -212,6 +213,7 @@ async function initData() {
 }
 async function sendTx() {
     if (sending.value) return;
+    previousNotice.value = undefined;
     const revision = dialogRevision, eventType = props.type;
     const active = () => revision === dialogRevision && open.value;
     let attemptedHash = '';
@@ -327,10 +329,21 @@ async function sendTx() {
         } else {
             view.value = 'input';
             sending.value = false;
-            if (e.code === 'PREVIOUS_TRANSACTION' && (window as any).doraPqcTransactions?.language?.() === 'zh') {
-                const state = e.previousState === 'confirmed' ? '已确认' : e.previousState === 'failed' ? '已失败' : '结果尚未确认';
-                error.value = '上一笔交易' + state + '。本次交易未发送，请先核对上一笔交易哈希。' + e.previousTxhash;
-            } else error.value = e.message || String(e);
+            error.value = e.message || String(e);
+            if (e.code === 'PREVIOUS_TRANSACTION' && /^[0-9a-f]{64}$/i.test(e.previousTxhash)) {
+                const zh = (window as any).doraPqcTransactions?.language?.() === 'zh';
+                const confirmed = e.previousState === 'confirmed', failed = e.previousState === 'failed';
+                previousNotice.value = {
+                    title: zh ? '本次交易未发送' : 'This transaction was not sent.',
+                    detail: zh
+                        ? confirmed ? '上一笔交易已确认。请先核对上一笔交易，避免重复发送。'
+                            : failed ? '上一笔交易已失败。请先核对失败原因。' : '上一笔交易结果尚未确认，请勿重复发送。'
+                        : confirmed ? 'Your previous transaction was confirmed. Check it before sending again.'
+                            : failed ? 'Your previous transaction failed. Review it before trying again.'
+                            : 'Your previous transaction is still unconfirmed. Do not send again yet.',
+                    hash: e.previousTxhash,
+                };
+            }
         }
     }
 }
@@ -474,14 +487,19 @@ onUnmounted(invalidateDialog);
                             </div>
                         </form>
 
-                        <div v-show="error" class="mt-5 alert alert-error shadow-lg" @click="error = ''">
+                        <section v-if="error && previousNotice" class="previous-tx" role="alert">
+                            <strong>{{ previousNotice.title }}</strong>
+                            <p>{{ previousNotice.detail }}</p>
+                            <code>{{ previousNotice.hash }}</code>
+                        </section>
+                        <div v-else-if="error" class="mt-5 alert alert-error shadow-lg" style="overflow-wrap:anywhere" @click="error = ''">
                             <div class="flex">
                                 <svg xmlns="http://www.w3.org/2000/svg" class="stroke-current flex-shrink-0 h-6 w-6"
                                     fill="none" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                                         d="M10 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2m7-2a9 9 0 11-18 0 9 9 0 0118 0z" />
                                 </svg>
-                                <span>{{ error }}.</span>
+                                <span>{{ error }}</span>
                             </div>
                         </div>
 
@@ -542,3 +560,29 @@ export default {
     name: 'TxDialog',
 };
 </script>
+
+<style scoped>
+.previous-tx {
+    margin-top: 16px;
+    padding: 14px 16px;
+    border: 1px solid #e694323d;
+    border-radius: 14px;
+    background: #e6943212;
+    color: inherit;
+    font-size: 14px;
+    line-height: 1.45;
+    text-align: left;
+}
+.previous-tx strong { display: block; font-size: 15px; font-weight: 700; }
+.previous-tx p { margin: 4px 0 10px; }
+.previous-tx code {
+    display: block;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: #82766320;
+    font: 12px/1.5 ui-monospace, monospace;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    user-select: all;
+}
+</style>

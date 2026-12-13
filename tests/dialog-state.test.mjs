@@ -29,7 +29,7 @@ function fixture(execute=async()=>{throw Error("Invalid request fields");}, read
     ...reads,
     setTimeout:fn=>{const id=++timerId;timers.set(id,fn);return id;},clearTimeout:id=>timers.delete(id),
   });
-  vm.runInContext(code+'\n globalThis.api={loading,loadError,initData,open,view,hash,msg,error,pending,step,balance,chainId,feeDenom,showResult,sendTx,acceptReceipt,progress,msgBox,memo,sending};',ctx);
+  vm.runInContext(code+'\n globalThis.api={previousNotice,loading,loadError,initData,open,view,hash,msg,error,pending,step,balance,chainId,feeDenom,showResult,sendTx,acceptReceipt,progress,msgBox,memo,sending};',ctx);
   const flush=async()=>{await nextTick();await nextTick();};
   const tick=()=>{const [id,fn]=timers.entries().next().value;timers.delete(id);fn();};
   return {props,api:ctx.api,events,receipts,balances,timers,flush,tick};
@@ -201,4 +201,18 @@ test('old journal hashes never start polling, emit send events or confirm a new 
    assert.equal(f.events.length,0);assert.equal(f.timers.size,0);assert.equal(f.api.step.value,0);
    assert.match(f.api.error.value,/Previous transaction|hash mismatch|Invalid pending/);
  }
+});
+
+test('the unsent notice has a separate selectable hash and is cleared on a new dialog',async()=>{
+ const hash='A'.repeat(64);
+ const f=fixture(async()=>{throw Object.assign(Error('Previous transaction confirmed. This transaction was not sent.'),{
+   code:'PREVIOUS_TRANSACTION',previousTxhash:hash,previousState:'confirmed'
+ });});
+ f.api.open.value=true;await f.flush();f.api.chainId.value='test-chain';f.api.feeDenom.value='peaka';f.api.msgBox.value={isValid:{ok:true},msgs:[]};
+ await f.api.sendTx();await f.flush();
+ assert.equal(f.api.previousNotice.value.title,'This transaction was not sent.');
+ assert.equal(f.api.previousNotice.value.hash,hash);
+ assert.match(f.api.previousNotice.value.detail,/previous transaction was confirmed/);
+ f.api.open.value=false;await f.flush();f.api.open.value=true;await f.flush();
+ assert.equal(f.api.previousNotice.value,undefined);
 });

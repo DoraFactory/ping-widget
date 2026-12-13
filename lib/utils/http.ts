@@ -3,7 +3,10 @@ import fetch from 'cross-fetch'
 import { Coin, CoinMetadata, TxResponse } from './type'
 
 const pendingGets = new Map<string, Promise<any>>();
-export function get(url: string) {
+type ReadOptions = { fresh: boolean };
+export function get(url: string, options?: ReadOptions) {
+    // Session-bound reads must never subscribe to an earlier round's promise.
+    if (options?.fresh) return readJson(url);
     const existing = pendingGets.get(url);
     if (existing) return existing;
     const pending = readJson(url).finally(() => pendingGets.delete(url));
@@ -66,22 +69,22 @@ function findField(obj: any, name: string): unknown {
 }
 
 // /cosmos/base/tendermint/v1beta1/blocks/latest
-export async function getLatestBlock(endpoint: string) {
+export async function getLatestBlock(endpoint: string, options?: ReadOptions) {
     const url = `${endpoint}/cosmos/base/tendermint/v1beta1/blocks/latest`
-    return get(url)
+    return get(url, options)
 }
 
 // Fetch identity without downloading a full block and its large consensus signatures.
-export async function getChainId(endpoint: string): Promise<string> {
-    const data = await get(`${endpoint}/cosmos/base/tendermint/v1beta1/node_info`);
+export async function getChainId(endpoint: string, options?: ReadOptions): Promise<string> {
+    const data = await get(`${endpoint}/cosmos/base/tendermint/v1beta1/node_info`, options);
     const id = data.default_node_info?.network;
     if (typeof id !== 'string' || !id) throw Error('Network identity unavailable');
     return id;
 }
 
-export async function getAccount(endpoint: string, address: string) {
+export async function getAccount(endpoint: string, address: string, options?: ReadOptions) {
     const url = `${endpoint}/cosmos/auth/v1beta1/accounts/${address}`
-    const res = await get(url)
+    const res = await get(url, options)
     return {
         account: {
             account_number: findField(res, "account_number"),
@@ -90,9 +93,9 @@ export async function getAccount(endpoint: string, address: string) {
     }
 }
 
-export async function getBalance(endpoint: string, address: string): Promise<{balances: Coin[]}> {
+export async function getBalance(endpoint: string, address: string, options?: ReadOptions): Promise<{balances: Coin[]}> {
     const url = `${endpoint}/cosmos/bank/v1beta1/balances/${address}`
-    return get(url)
+    return get(url, options)
 }
 
 export async function getBalanceMetadata(endpoint: string, denom: string): Promise<{metadata: CoinMetadata }> {
@@ -150,7 +153,7 @@ export async function getTxByHash(endpoint: string, hash: string) : Promise<{
     return get(url)
 }
 // /cosmos/staking/v1beta1/params
-export async function getStakingParam(endpoint: string) : Promise<{
+export async function getStakingParam(endpoint: string, options?: ReadOptions) : Promise<{
     params: {
         unbonding_time: string;
         max_validators: number;
@@ -160,12 +163,12 @@ export async function getStakingParam(endpoint: string) : Promise<{
     };
 }> {
     const url = `${endpoint}/cosmos/staking/v1beta1/params`
-    return get(url)
+    return get(url, options)
 }
 
-export async function getOsmosisPools(endpoint: string) {
+export async function getOsmosisPools(endpoint: string, options?: ReadOptions) {
     const url = `${endpoint}/osmosis/gamm/v1beta1/pools?pagination.limit=1000`
-    return get(url)
+    return get(url, options)
 }
 // Single-pool exact-in quotes and transaction messages both use base units.
 export async function estimateSwapAmountIn(endpoint: string, poolId: string, token: Coin, outDenom: string, cancel: AbortController) {

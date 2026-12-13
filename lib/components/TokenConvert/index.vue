@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { parseAccountNumber, parseSequence } from "../../utils/accountNumber";
-import { computed, onUnmounted, watch, ref, shallowRef } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, watch, ref, shallowRef } from 'vue';
 import { Icon } from '@iconify/vue';
 import { fromBech32, toBech32, toHex } from '@cosmjs/encoding';
 import { sha256 } from '@cosmjs/crypto';
@@ -9,7 +9,6 @@ import {
     Asset,
     Chain,
     IBCInfo,
-    IBCPath,
 } from '@ping-pub/chain-registry-client/dist/types';
 import {
     getBalance,
@@ -22,7 +21,6 @@ import {
     getTxByHash,
 } from '../../utils/http';
 import {
-    Account,
     ConnectedWallet,
     WalletName,
     createWallet,
@@ -58,14 +56,12 @@ const direction = ref('buy');
 const sending = ref(false); // show status on send tx
 const open = ref(false);
 let operationRevision = 0;
-onUnmounted(() => { operationRevision++; });
+let reconnectKeplr = false;
 const error = ref('');
-const chains = ref([] as IBCPath[]);
-const osmosisPath = ref({} as IBCPath | undefined);
+const noRoute = ref(false);
 const osmosisPathInfo = ref({} as IBCInfo);
 const defaultDenom = ref('');
 const sender = ref({} as ConnectedWallet);
-watch(() => [open.value, props.endpoint, sender.value?.cosmosAddress], () => { operationRevision++; }, {flush: 'sync'});
 
 const localBalances = ref([] as Coin[]);
 const osmoBalances = ref([] as Coin[]);
@@ -83,79 +79,113 @@ interface SwapPool {
 const allPools = ref<SwapPool[]>([]);
 const client = new ChainRegistryClient();
 
-// swap logic
+// A round owns both its requests and the values from which messages are built.
+// A retry, even for the same wallet and URL, must not inherit an older response.
+function invalidate() {
+    operationRevision++;
+    view.value = 'connect';
+    sending.value = false;
+    error.value = msg.value = '';
+    delay.value = step.value = 0;
+    amountIn.value = depositAmount.value = withdrawAmount.value = recipient.value = '';
+    localChainInfo.value = {} as Chain;
+    localCoinInfo.value = [];
+    localBalances.value = [];
+    osmoBalances.value = [];
+    allPools.value = [];
+    defaultDenom.value = '';
+    noRoute.value = false;
+    osmosisPathInfo.value = {} as IBCInfo;
+    if (direction.value === 'buy') swapOut.value = undefined;
+    else swapIn.value = undefined;
+}
+
+function savedWallet(): ConnectedWallet {
+    try { return readWallet(props.hdPath) || {} as ConnectedWallet; }
+    catch { return {} as ConnectedWallet; }
+}
+
+function captureSession() {
+    const revision = operationRevision;
+    const { chainName, endpoint, hdPath } = props;
+    const { cosmosAddress: address, wallet } = sender.value;
+    const current = () => {
+        if (!open.value || operationRevision !== revision || chainName !== props.chainName ||
+            endpoint !== props.endpoint || hdPath !== props.hdPath ||
+            address !== sender.value.cosmosAddress || wallet !== sender.value.wallet) return false;
+        // A host can also edit localStorage directly without a same-tab event.
+        const stored = savedWallet();
+        if (address === stored.cosmosAddress && wallet === stored.wallet) return true;
+        invalidate();
+        return false;
+    };
+    return { chainName, endpoint, hdPath, address, wallet, current };
+}
+type Session = ReturnType<typeof captureSession>;
+
+async function load<T>(session: Session, request: Promise<T>, apply: (data: T) => void) {
+    try {
+        const data = await request;
+        if (session.current()) apply(data);
+    } catch {
+        if (session.current()) error.value = 'Unable to load conversion data. Please retry.';
+    }
+}
+
+async function refreshBalances(session: Session, osmoOnly = false) {
+    if (!session.current()) return;
+    const { address, endpoint } = session;
+    const osmo = load(session, getBalance(OSMOSIS_REST, osmoAddress(address), { fresh: true }), res => {
+        osmoBalances.value = res.balances.filter(x => !x.denom.startsWith('gamm'));
+    });
+    if (osmoOnly) return osmo;
+    const local = load(session, getBalance(endpoint, localAddress(address), { fresh: true }), res => {
+        localBalances.value = res.balances;
+    });
+    await Promise.all([osmo, local]);
+}
 
 async function initData() {
-    error.value = ''; //reset error
-    amountIn.value = depositAmount.value = withdrawAmount.value = '';
-    sender.value = readWallet(props.hdPath);
-    if (!sender.value.cosmosAddress) {
-        view.value = 'connect';
+    invalidate();
+    if (!open.value) return;
+    sender.value = savedWallet();
+    if (!sender.value.cosmosAddress || (reconnectKeplr && sender.value.wallet === WalletName.Keplr)) return;
+    const session = captureSession();
+    const { chainName, endpoint, address } = session;
+    view.value = 'swap';
+    const info = await client.fetchChainInfo(chainName).catch(() => undefined);
+    if (!session.current()) return;
+    if (!info?.bech32_prefix || (info.chain_name && info.chain_name !== chainName)) {
+        error.value = 'Unable to verify the destination network.';
         return;
     }
-    if (open.value) {
-        view.value = 'swap';
-        localChainInfo.value = {} as Chain;
-        localCoinInfo.value = [];
-        recipient.value = '';
-        localBalances.value = [];
-        osmoBalances.value = [];
-        allPools.value = [];
-        defaultDenom.value = '';
-        osmosisPathInfo.value = {} as IBCInfo;
-        const revision = operationRevision;
-        const info = await client.fetchChainInfo(props.chainName).catch(() => undefined);
-        if (!open.value || revision !== operationRevision) return;
-        if (!info?.bech32_prefix) {
-            error.value = 'Unable to verify the destination network.';
-            return;
-        }
-        if (info.slip44 != null && Number(info.slip44) !== 118) {
-            error.value = `Coin type ${info.slip44} is not supported`;
-            return;
-        }
-        localChainInfo.value = info;
-        recipient.value = localAddress(sender.value.cosmosAddress);
-        getBalance(OSMOSIS_REST, osmoAddress(sender.value.cosmosAddress)).then(
-            (res) => {
-                osmoBalances.value = res.balances.filter(
-                    (x) => !x.denom.startsWith('gamm')
-                );
-            }
-        );
-        getBalance(
-            props.endpoint,
-            localAddress(sender.value.cosmosAddress)
-        ).then((res) => {
-            localBalances.value = res.balances;
-        });
-
-        client.fetchAssetsList(props.chainName).then((al) => {
-            localCoinInfo.value = al.assets;
-        });
-
-        getStakingParam(props.endpoint).then((x) => {
-            defaultDenom.value = x.params.bond_denom;
-        });
-        getOsmosisPools(OSMOSIS_REST).then((res) => {
-            allPools.value = res.pools;
-        });
-
-        client.fetchIBCPaths().then((paths) => {
-            chains.value = paths.filter(
-                (x) => x.from === props.chainName || x.to === props.chainName
-            );
-            const path = chains.value.find(
-                (x) => x.from === 'osmosis' || x.to === 'osmosis'
-            );
-            if (path) {
-                osmosisPath.value = path;
-                client.fetchIBCPathInfo(path.path).then((info) => {
-                    osmosisPathInfo.value = info;
-                });
-            }
-        });
+    if (info.slip44 != null && Number(info.slip44) !== 118) {
+        error.value = `Coin type ${info.slip44} is not supported`;
+        return;
     }
+    localChainInfo.value = info;
+    recipient.value = localAddress(address);
+    void refreshBalances(session);
+    void load(session, client.fetchAssetsList(chainName), list => { localCoinInfo.value = list.assets; });
+    void load(session, getStakingParam(endpoint, { fresh: true }), res => { defaultDenom.value = res.params.bond_denom; });
+    void load(session, getOsmosisPools(OSMOSIS_REST, { fresh: true }), res => { allPools.value = res.pools; });
+    void load(session, client.fetchIBCPaths(), paths => {
+        const path = paths.find(x => (x.from === chainName && x.to === 'osmosis') ||
+            (x.from === 'osmosis' && x.to === chainName));
+        if (!path) {
+            noRoute.value = true;
+            return;
+        }
+        void load(session, client.fetchIBCPathInfo(path.path), route => {
+            const from = route.chain_1?.chain_name;
+            const to = route.chain_2?.chain_name;
+            if (!((from === chainName && to === 'osmosis') || (from === 'osmosis' && to === chainName))) {
+                error.value = 'Unable to verify the IBC route.';
+                return;
+            }
+            osmosisPathInfo.value = route;
+        });
+    });
 }
 
 function osmoAddress(addr?: string) {
@@ -325,15 +355,16 @@ watch(swapRequest, (request, _, cleanup) => {
     quoteError.value = '';
     if (!request) return;
     const cancel = new AbortController();
+    const session = captureSession();
     const timer = setTimeout(async () => {
         try {
             const amount = await estimateSwapAmountIn(OSMOSIS_REST, request.poolId, request.tokenIn, request.tokenOutDenom, cancel);
-            if (request !== swapRequest.value || cancel.signal.aborted) return;
+            if (!session.current() || request !== swapRequest.value || cancel.signal.aborted) return;
             // Round up so the limit cannot allow more than 1% slippage, even on dust.
             const minimum = new BigNumber(amount).times(99).shiftedBy(-2).toFixed(0, BigNumber.ROUND_CEIL);
             quote.value = { amount, minimum };
         } catch {
-            if (request === swapRequest.value) quoteError.value = 'Quote unavailable. Edit the amount to retry.';
+            if (session.current() && request === swapRequest.value) quoteError.value = 'Quote unavailable. Edit the amount to retry.';
         }
     }, 350);
     cleanup(() => { clearTimeout(timer); cancel.abort(); });
@@ -346,18 +377,18 @@ async function doSwap() {
     const request = swapRequest.value;
     const current = quote.value;
     if (sending.value || !request || !current) return;
-    const revision = operationRevision;
-    const active = () => revision === operationRevision && request === swapRequest.value && current === quote.value;
+    const session = captureSession();
+    const active = () => session.current() && request === swapRequest.value && current === quote.value;
     sending.value = true;
     try {
-        const latest = await getLatestBlock(OSMOSIS_REST);
+        const latest = await getLatestBlock(OSMOSIS_REST, { fresh: true });
         if (!active()) return;
         const stargateClient = await getSigningOsmosisClient({
             rpcEndpoint: OSMOSIS_RPC,
             // @ts-ignore
             signer: window.getOfflineSigner(latest.block.header.chain_id),
         });
-        const address = osmoAddress(sender.value.cosmosAddress);
+        const address = osmoAddress(session.address);
         if (!active() || !address) return;
         const { swapExactAmountIn } = osmosis.gamm.v1beta1.MessageComposer.withTypeUrl;
         const msg = swapExactAmountIn({
@@ -385,23 +416,17 @@ async function doSwap() {
             fee,
             'Token Convert from ping.pub'
         );
+        if (!session.current()) return;
         if (response.code === 0) {
-            await showResult(response.transactionHash)
-            await getBalance(
-                OSMOSIS_REST,
-                osmoAddress(sender.value.cosmosAddress)
-            ).then((res) => {
-                osmoBalances.value = res.balances.filter(
-                    (x) => !x.denom.startsWith('gamm')
-                );
-            });
+            showResult(response.transactionHash, session);
+            await refreshBalances(session, true);
         } else {
             if (response.rawLog) error.value = response.rawLog;
         }
     } catch (err) {
-        error.value = err instanceof Error ? err.message : String(err);
+        if (session.current()) error.value = err instanceof Error ? err.message : String(err);
     } finally {
-        sending.value = false;
+        if (session.current()) sending.value = false;
     }
 }
 
@@ -415,20 +440,21 @@ async function doDeposit() {
     const token = depositCoin.value;
     const sourceChannel = localSourceChannelID.value;
     if (disableDeposit.value || !token || !sourceChannel) return;
-    const revision = operationRevision;
+    const session = captureSession();
     const assertActive = () => {
-        if (!open.value || revision !== operationRevision || token !== depositCoin.value || sourceChannel !== localSourceChannelID.value)
+        if (!session.current() || token !== depositCoin.value || sourceChannel !== localSourceChannelID.value)
             throw Error('Operation cancelled before broadcast');
     };
     sending.value = true;
 
     try {
-        const address = localAddress(sender.value.cosmosAddress);
+        const address = localAddress(session.address);
 
         if (!swapIn.value || !address) return;
 
-        const chainId = await getChainId(props.endpoint);
-        const acc = await getAccount(props.endpoint, address);
+        const chainId = await getChainId(session.endpoint, { fresh: true });
+        assertActive();
+        const acc = await getAccount(session.endpoint, address, { fresh: true });
         const timeout = Date.now() + 3600000;
         assertActive();
         const tx = {
@@ -459,33 +485,21 @@ async function doDeposit() {
             },
         };
 
-        const client = new UniClient(sender.value.wallet || WalletName.Keplr, { chainId });
+        const client = new UniClient(session.wallet || WalletName.Keplr, { chainId });
 
-        //   console.log("gasInfo:", gasInfo)
-        const response = await client.execute(props.endpoint, tx, undefined, undefined, undefined, {assertActive});
-        if (response.tx_response?.code === 0) {
-            setTimeout(async () => {
-                await getBalance(
-                    OSMOSIS_REST,
-                    osmoAddress(sender.value.cosmosAddress)
-                ).then((res) => {
-                    osmoBalances.value = res.balances.filter(
-                        (x) => !x.denom.startsWith('gamm')
-                    );
-                });
-                await getBalance(
-                    props.endpoint,
-                    localAddress(sender.value.cosmosAddress)
-                ).then((res) => {
-                    localBalances.value = res.balances;
-                });
-            }, 6000);
+        const response = await client.execute(session.endpoint, tx, undefined, undefined, undefined, {assertActive});
+        if (session.current() && response.tx_response?.code === 0) {
+            setTimeout(() => refreshBalances(session), 6000);
         }
     } catch (e) {
-        error.value = e instanceof Error ? e.message : String(e);
-        if (!(e as any)?.txhash && !(e as any)?.previousTxhash) setTimeout(() => (error.value = ''), 5000);
+        if (!session.current()) return;
+        const message = e instanceof Error ? e.message : String(e);
+        error.value = message;
+        if (!(e as any)?.txhash && !(e as any)?.previousTxhash) setTimeout(() => {
+            if (session.current() && error.value === message) error.value = '';
+        }, 5000);
     } finally {
-        sending.value = false;
+        if (session.current()) sending.value = false;
     }
 }
 
@@ -503,20 +517,20 @@ async function doWithdraw() {
     const token = withdrawCoin.value;
     const sourceChannel = swapOut.value?.sourceChannelId;
     if (disableWithdraw.value || !token || !sourceChannel) return;
-    const revision = operationRevision;
+    const session = captureSession();
     const receiver = recipient.value;
-    const active = () => open.value && revision === operationRevision && token === withdrawCoin.value &&
+    const active = () => session.current() && token === withdrawCoin.value &&
         sourceChannel === swapOut.value?.sourceChannelId && receiver === recipient.value && validRecipient.value;
     sending.value = true;
     try {
-        const latest = await getLatestBlock(OSMOSIS_REST);
+        const latest = await getLatestBlock(OSMOSIS_REST, { fresh: true });
         if (!active()) return;
         const stargateClient = await getSigningOsmosisClient({
             rpcEndpoint: OSMOSIS_RPC,
             // @ts-ignore
             signer: window.getOfflineSigner(latest.block.header.chain_id),
         });
-        const address = osmoAddress(sender.value.cosmosAddress);
+        const address = osmoAddress(session.address);
 
         if (!active() || !address) return;
 
@@ -555,88 +569,66 @@ async function doWithdraw() {
             fee,
             'Convert on ping.pub'
         );
+        if (!session.current()) return;
         if (response.code === 0) {
-            await getBalance(
-                OSMOSIS_REST,
-                osmoAddress(sender.value.cosmosAddress)
-            ).then((res) => {
-                osmoBalances.value = res.balances.filter(
-                    (x) => !x.denom.startsWith('gamm')
-                );
-            });
-            await getBalance(
-                props.endpoint,
-                localAddress(sender.value.cosmosAddress)
-            ).then((res) => {
-                localBalances.value = res.balances;
-            });
+            await refreshBalances(session);
         } else {
             if (response.rawLog) error.value = response.rawLog;
         }
     } catch (err) {
-        error.value = err instanceof Error ? err.message : String(err);
+        if (session.current()) error.value = err instanceof Error ? err.message : String(err);
     } finally {
-        sending.value = false;
+        if (session.current()) sending.value = false;
     }
 }
 
 async function connect() {
+    if (!open.value || sending.value) return;
+    sender.value = savedWallet();
+    const session = captureSession();
     sending.value = true;
-    let accounts = [] as Account[];
     try {
-        const latest = await getLatestBlock(props.endpoint);
-        const wa = createWallet(WalletName.Keplr, {
-            chainId: latest.block.header.chain_id,
-            hdPath: props.hdPath || DEFAULT_HDPATH,
-        });
-        await wa
-            .getAccounts()
-            .then((x) => {
-                accounts = x;
-                if (accounts.length > 0) {
-                    const [first] = accounts;
-                    const connected = {
-                        wallet: WalletName.Keplr,
-                        cosmosAddress: first.address,
-                        hdPath: props.hdPath || DEFAULT_HDPATH,
-                    };
-                    writeWallet(connected, props.hdPath || DEFAULT_HDPATH);
-                }
-            })
-            .catch((e) => {
-                error.value = e instanceof Error ? e.message : String(e);
-            });
-        initData();
-        view.value = 'swap'
-    } catch (e) {
-        error.value = e instanceof Error ? e.message : String(e);
+        const latest = await getLatestBlock(session.endpoint, { fresh: true });
+        if (!session.current()) return;
+        const hdPath = session.hdPath || DEFAULT_HDPATH;
+        const wa = createWallet(WalletName.Keplr, { chainId: latest.block.header.chain_id, hdPath });
+        const [first] = await wa.getAccounts();
+        if (!session.current() || !first) return;
+        // writeWallet notifies this component and any other open instances.
+        writeWallet({ wallet: WalletName.Keplr, cosmosAddress: first.address, hdPath }, hdPath);
+    } catch (err) {
+        if (session.current()) error.value = err instanceof Error ? err.message : String(err);
+    } finally {
+        if (session.current()) sending.value = false;
     }
-    sending.value = false;
 }
 
-// Excuting result 
 const delay = ref(0);
 const step = ref(0);
 const msg = ref('');
 const sleep = 6000;
+let receiptRevision = 0;
 const emit = defineEmits(['completed']);
 
-function showResult(hash: string) {
+function showResult(hash: string, session: Session) {
+    const receipt = ++receiptRevision;
     view.value = 'submitting';
     delay.value = 1;
     step.value = 20;
     error.value = '';
-    msg.value = 'Proccessing...';
+    msg.value = 'Processing...';
     setTimeout(() => {
-        fetchTx(hash);
+        fetchTx(hash, () => session.current() && receiptRevision === receipt && view.value === 'submitting');
     }, sleep);
 }
 
-function fetchTx(tx: string) {
+function fetchTx(tx: string, current: () => boolean) {
+    if (!current()) return;
     delay.value += 1;
     step.value += 20;
     getTxByHash(OSMOSIS_REST, tx)
         .then((res) => {
+            if (!current()) return;
             step.value = 100;
             if (res.tx_response.code > 0) {
                 error.value = res.tx_response.raw_log;
@@ -646,18 +638,55 @@ function fetchTx(tx: string) {
             }
         })
         .catch(() => {
+            if (!current()) return;
             if (delay.value < 5) {
-                setTimeout(() => fetchTx(tx), sleep);
+                setTimeout(() => fetchTx(tx, current), sleep);
             } else {
                 error.value = 'Timeout';
             }
         });
 }
+
+// Invalidate synchronously. Coalesce prop updates delivered together by the host.
+watch(open, visible => { if (!visible) invalidate(); }, { flush: 'sync' });
+watch([() => sender.value.cosmosAddress, () => sender.value.wallet], invalidate, { flush: 'sync' });
+watch([() => props.chainName, () => props.endpoint, () => props.hdPath], () => {
+    invalidate();
+    const revision = operationRevision;
+    if (open.value) void nextTick(() => {
+        if (open.value && revision === operationRevision) void initData();
+    });
+}, { flush: 'sync' });
+
+function walletChanged(event: Event) {
+    const key = event.type === 'storage' ? (event as StorageEvent).key : (event as CustomEvent).detail;
+    if (key != null && key !== (props.hdPath || DEFAULT_HDPATH)) return;
+    reconnectKeplr = false;
+    if (open.value) void initData();
+}
+
+function keplrChanged() {
+    // The address cached by the host may still refer to the previous Keplr key.
+    reconnectKeplr = true;
+    if (open.value && (!sender.value.wallet || sender.value.wallet === WalletName.Keplr)) invalidate();
+}
+
+onMounted(() => {
+    window.addEventListener('storage', walletChanged);
+    window.addEventListener('ping-wallet-change', walletChanged);
+    window.addEventListener('keplr_keystorechange', keplrChanged);
+});
+onUnmounted(() => {
+    invalidate();
+    window.removeEventListener('storage', walletChanged);
+    window.removeEventListener('ping-wallet-change', walletChanged);
+    window.removeEventListener('keplr_keystorechange', keplrChanged);
+});
 </script>
 <template>
     <div>
         <!-- modal content -->
-        <input v-model="open" type="checkbox" id="PingTokenConvert" class="modal-toggle" @change="initData()" />
+        <input v-model="open" type="checkbox" id="PingTokenConvert" class="modal-toggle" @change="open && initData()" />
 
         <label for="PingTokenConvert" class="modal cursor-pointer">
             <label class="modal-box dark:bg-[#2a2a3a] rounded-lg" for="">
@@ -681,7 +710,7 @@ function fetchTx(tx: string) {
                         </div>
                     </div>
                     <h3 class="text-xl font-semibold">Token Convert</h3>
-                    <div v-if="!osmosisPath || chainName === 'osmosis'" class="text-error mt-3">
+                    <div v-if="noRoute || chainName === 'osmosis'" class="text-error mt-3">
                         <span>This feature is not available [{{
                             chainName
                         }}]</span>

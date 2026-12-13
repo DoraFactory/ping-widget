@@ -87,12 +87,18 @@ export function readWallet(hdPath?: string) {
         localStorage.getItem(hdPath || DEFAULT_HDPATH) || '{}'
     ) as ConnectedWallet
 }
+// Native storage events only reach other documents. Notify widgets in this one too.
+function notifyWalletChange(hdPath?: string) {
+    window.dispatchEvent(new CustomEvent('ping-wallet-change', { detail: hdPath || DEFAULT_HDPATH }));
+}
 export function writeWallet(connected: ConnectedWallet, hdPath?: string) {
     localStorage.setItem(hdPath || DEFAULT_HDPATH, JSON.stringify(connected))
+    notifyWalletChange(hdPath)
 }
 
 export function removeWallet(hdPath?: string) {
     localStorage.removeItem(hdPath || DEFAULT_HDPATH);
+    notifyWalletChange(hdPath)
 }
 
 export function extractChainId(chainId: string) {

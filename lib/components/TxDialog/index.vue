@@ -297,8 +297,7 @@ async function sendTx() {
             onBroadcast(txhash) { attemptedHash = txhash.toUpperCase(); },
         });
         if (!active()) return;
-        // A resumed pending result is supplied by the coordinator's saved journal.
-        if (!attemptedHash && response.broadcastUnknown) attemptedHash = response.tx_response.txhash.toUpperCase();
+        // Only this submission's onBroadcast callback can identify its hash.
         // The coordinator cannot assign a result code until inclusion. Only
         // poll the locally known hash; keep node receipt validation strict.
         if (response.tx_response.state === 'pending') {
@@ -321,7 +320,6 @@ async function sendTx() {
         });
     } catch (e: any) {
         if (!active()) return;
-        if (!attemptedHash && /^[0-9a-f]{64}$/i.test(e.txhash || '')) attemptedHash = e.txhash.toUpperCase();
         if (attemptedHash && e.code !== 'BROADCAST_NOT_ATTEMPTED' && !(e instanceof BroadcastRejectedError)) {
             hash.value = attemptedHash;
             showResult(attemptedHash);
@@ -329,7 +327,10 @@ async function sendTx() {
         } else {
             view.value = 'input';
             sending.value = false;
-            error.value = String(e);
+            if (e.code === 'PREVIOUS_TRANSACTION' && (window as any).doraPqcTransactions?.language?.() === 'zh') {
+                const state = e.previousState === 'confirmed' ? '已确认' : e.previousState === 'failed' ? '已失败' : '结果尚未确认';
+                error.value = '上一笔交易' + state + '。本次交易未发送，请先核对上一笔交易哈希。' + e.previousTxhash;
+            } else error.value = e.message || String(e);
         }
     }
 }
@@ -500,7 +501,7 @@ onUnmounted(invalidateDialog);
                     <div v-if="view === 'processing'" class="py-10 text-center" role="status" aria-live="polite"><span class="loading loading-spinner text-primary mb-4"></span><h4 class="text-lg font-semibold">{{ progress.title }}</h4><p class="mt-4 leading-7">{{ progress.description }}</p></div>
                     <div v-if="view === 'submitting'">
                         <div class="my-10">
-                            <div v-if="error" class="my-5 text-center text-red-500">
+                            <div v-if="error" class="my-5 break-words text-center text-red-500">
                                 {{ error }}
                             </div>
                             <div v-else :class="pending ? 'my-5 text-center text-lg text-amber-600' : 'my-5 text-center text-lg text-green-500'">

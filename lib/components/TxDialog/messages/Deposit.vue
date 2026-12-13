@@ -26,17 +26,19 @@ const available = computed(() => {
     }
 })
 
+const coin = computed(() => new TokenUnitConverter(props.metadata).transactionCoin(denom.value, {
+    amount: amount.value,
+    denom: amountDenom.value,
+}));
+
 const msgs = computed(() => {
-    const convert = new TokenUnitConverter(props.metadata)
+    if (!coin.value) return [];
     return [{
         typeUrl: '/cosmos.gov.v1.MsgDeposit',
         value: {
           depositor: props.sender,
           proposalId: params.value.proposal_id,
-          amount: [convert.displayToBase(denom.value, {
-            amount: String(amount.value),
-            denom: amountDenom.value
-          })],
+          amount: [coin.value],
         },
       }]
 })
@@ -58,9 +60,9 @@ const isValid = computed(() => {
         ok = false
         error = "Proposal id is empty"
     }
-    if(!(Number(amount.value) > 0)) {
+    if (!coin.value) {
         ok = false
-        error = "Amount should be great than 0"
+        error = "Enter a positive amount with no fractions of a base unit."
     }
     return { ok, error }
 })
@@ -87,11 +89,14 @@ defineExpose({msgs, isValid, initial})
                 <span>{{ available?.display.amount }}{{ available?.display.denom }}</span>
             </label>
             <label class="input-group">
-                <input v-model="amount" type="number" :placeholder="`Available: ${available?.display.amount}`" class="input border border-gray-300 dark:border-gray-600 w-full dark:text-white" />
+                <input v-model="amount" type="text" inputmode="decimal" :placeholder="`Available: ${available?.display.amount}`" class="input border border-gray-300 dark:border-gray-600 w-full dark:text-white" />
                 <select v-model="amountDenom" class="select select-bordered dark:text-white">
                     <option v-for="u in units">{{ u.denom }}</option>
                 </select>
             </label>
+            <p v-if="amount && !coin" role="alert" class="mt-1 text-sm text-error">
+                {{ isValid.error }}
+            </p>
         </div>
     </div>
 </template>

@@ -29,18 +29,20 @@ const unbondingTime = ref('');
 const amount = ref('');
 const amountDenom = ref('');
 
+const coin = computed(() => new TokenUnitConverter(props.metadata).transactionCoin(stakingDenom.value, {
+    amount: amount.value,
+    denom: amountDenom.value,
+}));
+
 const msgs = computed(() => {
-    const convert = new TokenUnitConverter(props.metadata);
+    if (!coin.value) return [];
     return [
         {
             typeUrl: '/cosmos.staking.v1beta1.MsgDelegate',
             value: {
                 delegatorAddress: props.sender,
                 validatorAddress: validator.value,
-                amount: convert.displayToBase(stakingDenom.value, {
-                    amount: String(amount.value),
-                    denom: amountDenom.value,
-                }),
+                amount: coin.value,
             },
         },
     ];
@@ -93,9 +95,9 @@ const isValid = computed(() => {
         ok = false;
         error = 'Validator is empty';
     }
-    if (!(Number(amount.value) > 0)) {
+    if (!coin.value) {
         ok = false;
-        error = 'Amount should be great than 0';
+        error = 'Enter a positive amount with no fractions of a base unit.';
     }
     if (!amountDenom.value) {
         ok = false;
@@ -167,7 +169,7 @@ defineExpose({ msgs, isValid, initial });
             <label class="join">
                 <input
                     v-model="amount"
-                    type="number"
+                    type="text" inputmode="decimal"
                     :placeholder="balanceReady && stakingDenom ? `Available: ${available?.display.amount}` : 'Enter amount'"
                     class="input border border-gray-300 dark:border-gray-600 w-full join-item dark:text-white"
                 />
@@ -175,6 +177,9 @@ defineExpose({ msgs, isValid, initial });
                     <option v-for="u in units">{{ u.denom }}</option>
                 </select>
             </label>
+            <p v-if="amount && !coin" role="alert" class="mt-1 text-sm text-error">
+                {{ isValid.error }}
+            </p>
         </div>
     </div>
 </template>

@@ -504,7 +504,7 @@ async function doDeposit() {
         }
     } catch (e) {
         error.value = e;
-        if (!(e as any)?.txhash) setTimeout(() => (error.value = ''), 5000);
+        if (!(e as any)?.txhash && !(e as any)?.previousTxhash) setTimeout(() => (error.value = ''), 5000);
     } finally {
         sending.value = false;
     }

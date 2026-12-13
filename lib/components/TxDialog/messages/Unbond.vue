@@ -18,17 +18,19 @@ const amount = ref("")
 const amountDenom = ref("")
 const error = ref("")
 
+const coin = computed(() => new TokenUnitConverter(props.metadata).transactionCoin(delegation.value.balance?.denom, {
+    amount: amount.value,
+    denom: amountDenom.value,
+}));
+
 const msgs = computed(() => {
-    const convert = new TokenUnitConverter(props.metadata)
+    if (!coin.value) return [];
     return [{
         typeUrl: '/cosmos.staking.v1beta1.MsgUndelegate',
         value: {
           delegatorAddress: props.sender,
           validatorAddress: params.value.validator_address,
-          amount: convert.displayToBase(delegation.value.balance?.denom, {
-            amount: String(amount.value),
-            denom: amountDenom.value,
-          }),
+          amount: coin.value,
         },
       }]
 })
@@ -55,12 +57,12 @@ const isValid = computed(() => {
         ok = false
         error = "Validator is empty"
     }
-    if(!(Number(amount.value) > 0)) {
+    if (!coin.value) {
         ok = false
-        error = "Amount should be great than 0"
+        error = "Enter a positive amount with no fractions of a base unit."
     }
     if (!new BigNumber(available.value.base.amount || '0').gt(0)) { ok = false; error = 'No delegation balance available for this validator'; }
-    if (!new BigNumber(msgs.value[0].value.amount.amount || '0').lte(available.value.base.amount || '0')) { ok = false; error = 'Amount exceeds available balance'; }
+    if (coin.value && !new BigNumber(coin.value.amount).lte(available.value.base.amount || '0')) { ok = false; error = 'Amount exceeds available balance'; }
     return { ok, error }
 })
 
@@ -98,12 +100,15 @@ defineExpose({msgs, isValid, initial})
                 <span class="label-text">Amount</span>
             </label>
             <label class="input-group">
-                <input v-model="amount" type="number" :placeholder="`Avaiable: ${available.display?.amount}`" class="input border border-gray-300 dark:border-gray-600 w-full dark:text-white" />
+                <input v-model="amount" type="text" inputmode="decimal" :placeholder="`Available: ${available.display?.amount}`" class="input border border-gray-300 dark:border-gray-600 w-full dark:text-white" />
                 <button type="button" class="btn btn-outline" @click="amount = available.display.amount">MAX</button>
                 <select v-model="amountDenom" class="select select-bordered dark:text-white">
                     <option v-for="u in units">{{ u.denom }}</option>
                 </select>
             </label>
+            <p v-if="amount && !coin" role="alert" class="mt-1 text-sm text-error">
+                {{ isValid.error }}
+            </p>
         </div>
         <div class="text-error">{{ error }}</div>
     </div>

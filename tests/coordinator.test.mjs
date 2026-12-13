@@ -56,7 +56,7 @@ test('standalone broadcast records the local hash before transport and blocks re
  globalThis.testPost=async()=>{posts++;assert.equal(JSON.parse([...map.values()][0]).txhash,'A'.repeat(64));throw Error('timeout');};
  globalThis.testGet=async()=>{throw Error('not found');};
  await assert.rejects(new UniClient('Keplr',{}).execute('endpoint',tx()),e=>e.txhash==='A'.repeat(64));
- await assert.rejects(new UniClient('Keplr',{}).execute('endpoint',tx()),e=>e.txhash==='A'.repeat(64));
+ await assert.rejects(new UniClient('Keplr',{}).execute('endpoint',tx()),e=>!e.txhash&&e.previousTxhash==='A'.repeat(64)&&e.previousState==='pending');
  assert.equal(signs,1);assert.equal(posts,1);assert.equal(map.size,1);
 });
 test('wrong hash or malformed rejection cannot clear the pending journal',async()=>{
@@ -91,9 +91,16 @@ test('a matched included receipt resolves the old operation without creating ano
   globalThis.testGet=async()=>({tx_response:{txhash:'A'.repeat(64),code:0,height}});
   await assert.rejects(new UniClient('Keplr',{}).execute('endpoint',tx()),/unknown/);assert.equal(signs,1);
  }
- globalThis.testGet=async()=>({tx_response:{txhash:'A'.repeat(64),code:0,height:'42'}});
- globalThis.testPost=async()=>({tx_response:{txhash:'A'.repeat(64),code:11}});
- const result=await new UniClient('Keplr',{}).execute('endpoint',tx());assert.equal(result.tx_response.height,'42');assert.equal(signs,1);assert.equal(map.size,0);
+ const saved=[...map][0],hash='A'.repeat(64);
+ for (const [txhash,code,state] of [['B'.repeat(64),0,'pending'],[hash,0,'confirmed'],[hash,5,'failed']]) {
+  map.set(...saved);
+  globalThis.testGet=async()=>({tx_response:{txhash,code,height:'42'}});
+  let attempts=0;
+  await assert.rejects(new UniClient('Keplr',{}).execute('endpoint',tx(),undefined,undefined,undefined,
+   {onBroadcast(){attempts++;}}),e=>!e.txhash&&e.code==='PREVIOUS_TRANSACTION'&&
+   e.previousTxhash===hash&&e.previousState===state&&/was not sent/.test(e.message));
+  assert.equal(attempts,0);assert.equal(signs,1);assert.equal(map.size,state==='pending'?1:0);
+ }
 });
 
 test('cancellation after host reservation reports that no broadcast was attempted',async()=>{

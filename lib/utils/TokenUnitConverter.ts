@@ -31,6 +31,18 @@ export class TokenUnitConverter {
             denom: unit.denom
         }
     }
+    // Transaction messages require an exact positive integer in the selected base denom.
+    transactionCoin(baseDenom: string, display: Coin): Coin | undefined {
+        if (!baseDenom || !display.denom || typeof display.amount !== 'string'
+            || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(display.amount)) return;
+        const unit = this.metadata[baseDenom]?.denom_units.find(u => u.denom === display.denom);
+        if (!unit && display.denom !== baseDenom) return;
+        const exponent = unit ? Number(unit.exponent) : 0;
+        if (!Number.isInteger(exponent) || exponent < 0 || exponent > 255) return;
+        const amount = new BigNumber(display.amount).shiftedBy(exponent);
+        if (!amount.isFinite() || !amount.isInteger() || !amount.gt(0)) return;
+        return { amount: amount.toFixed(0), denom: baseDenom };
+    }
     displayToBase(baseDenom: string, display: Coin) {
         const meta = this.metadata[baseDenom]
         if(!meta) return display

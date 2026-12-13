@@ -36,19 +36,21 @@ const ibcDenomTraces = ref(
 
 const client = new ChainRegistryClient();
 
+const coin = computed(() => new TokenUnitConverter(props.metadata).transactionCoin(denom.value, {
+    amount: amount.value,
+    denom: amountDenom.value,
+}));
+
 const msgs = computed(() => {
+    if (!coin.value) return [];
     const timeout = dayjs().add(1, 'hour');
-    const convert = new TokenUnitConverter(props.metadata);
     return [
         {
             typeUrl: '/ibc.applications.transfer.v1.MsgTransfer',
             value: {
                 sourcePort: sourceChain.value?.port_id || '',
                 sourceChannel: sourceChain.value?.channel_id || '',
-                token: convert.displayToBase(denom.value, {
-                    amount: String(amount.value),
-                    denom: amountDenom.value,
-                }),
+                token: coin.value,
                 sender: props.sender,
                 receiver: recipient.value,
                 timeoutTimestamp: (BigInt(timeout.utc().valueOf()) * 1000000n).toString(),
@@ -146,9 +148,9 @@ const isValid = computed(() => {
         ok = false;
         error = 'Recipient is empty';
     }
-    if (!(Number(amount.value) > 0)) {
+    if (!coin.value) {
         ok = false;
-        error = 'Amount should be great than 0';
+        error = 'Enter a positive amount with no fractions of a base unit.';
     }
     return { ok, error };
 });
@@ -254,7 +256,7 @@ defineExpose({ msgs, isValid, initial });
             <label class="input-group">
                 <input
                     v-model="amount"
-                    type="number"
+                    type="text" inputmode="decimal"
                     :placeholder="`Available: ${available?.display.amount}`"
                     class="input border border-gray-300 dark:border-gray-600 w-full dark:text-white"
                 />
@@ -262,6 +264,9 @@ defineExpose({ msgs, isValid, initial });
                     <option v-for="u in units" :value="u.denom">{{ formatDenom(u.denom) }}</option>
                 </select>
             </label>
+            <p v-if="amount && !coin" role="alert" class="mt-1 text-sm text-error">
+                {{ isValid.error }}
+            </p>
         </div>
     </div>
 </template>

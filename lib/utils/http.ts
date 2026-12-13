@@ -1,3 +1,4 @@
+import { readIbcDenom } from './ibcDenom'
 import fetch from 'cross-fetch'
 import { Coin, CoinMetadata, TxResponse } from './type'
 
@@ -12,7 +13,10 @@ export function get(url: string) {
 async function readJson(url: string) {
     try {
         const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
-        if (!response.ok) throw Error(`Network request failed (${response.status}). Please retry.`);
+        if (!response.ok) throw Object.assign(
+            Error(`Network request failed (${response.status}). Please retry.`),
+            { status: response.status }
+        );
         return await response.json();
     } catch (err: any) {
         if (err?.name === 'AbortError' || err?.name === 'TimeoutError')
@@ -137,15 +141,8 @@ export async function getInactiveValidators(endpoint: string) {
     return get(url)
 }
 
-// /ibc/apps/transfer/v1/denom_traces/{hash}
-export async function getDenomTraces(endpoint: string, hash: string) : Promise<{
-    denom_trace: {
-        path: string;
-        base_denom: string;
-    };
-}> {
-    const url = `${endpoint}/ibc/apps/transfer/v1/denom_traces/${hash}`
-    return get(url)
+export function getDenomTraces(endpoint: string, hash: string) {
+    return readIbcDenom(hash, route => get(`${endpoint}/ibc/apps/transfer/v1/${route}/${hash}`));
 }
 // /cosmos/tx/v1beta1/txs/{hash}
 export async function getTxByHash(endpoint: string, hash: string) : Promise<{

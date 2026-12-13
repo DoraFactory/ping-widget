@@ -19,3 +19,12 @@ export const pendingTransactionKey = (chain: string, owner: string) =>
 export class PendingTransactionError extends Error {
     constructor(public txhash: string) { super('Transaction outcome unknown. Check this hash before sending again: ' + txhash); }
 }
+
+// A journal lookup is never a broadcast attempt for the open form.
+export class PreviousTransactionError extends Error {
+    readonly code = 'PREVIOUS_TRANSACTION';
+    constructor(public previousTxhash: string, public previousState: 'confirmed'|'failed'|'pending') {
+        const status = previousState === 'pending' ? 'outcome unknown' : previousState;
+        super('Previous transaction ' + status + '. This transaction was not sent. Review the previous hash before continuing: ' + previousTxhash);
+    }
+}

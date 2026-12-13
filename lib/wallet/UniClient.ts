@@ -1,4 +1,4 @@
-import { transactionResult, pendingTransactionKey, PendingTransactionError } from '../utils/transactionResult';
+import { transactionResult, pendingTransactionKey, PendingTransactionError, PreviousTransactionError } from '../utils/transactionResult';
 import { toBase64, fromBase64, toHex, fromBech32 } from "@cosmjs/encoding";
 import { EncodeObject, encodePubkey, Registry } from '@cosmjs/proto-signing'
 import { encodeSecp256k1Pubkey } from "@cosmjs/amino";
@@ -39,26 +39,28 @@ export class UniClient {
         transaction = structuredClone(transaction);
         const assertActive = lifecycle.assertActive || (() => {});
         assertActive();
+        const key = pendingTransactionKey(transaction.chainId, transaction.signerAddress);
+        const previous = globalThis.localStorage?.getItem(key);
         const classic = async (checkpoint?: (stage: string, details?: any) => Promise<void | string>) => {
             const run = async () => {
-                const key = pendingTransactionKey(transaction.chainId, transaction.signerAddress);
                 // The host coordinator owns its journal; standalone callers use this one.
                 const storage = checkpoint ? null : globalThis.localStorage;
                 if (!checkpoint && !storage) throw Error('Persistent transaction storage is unavailable');
                 const pending = storage?.getItem(key);
+                if (previous && pending !== previous)
+                    throw Error('Previous transaction changed. This transaction was not sent. Review the account and try again.');
                 if (pending) {
                     const record = JSON.parse(pending);
                     if (record.owner !== transaction.signerAddress || record.chainId !== transaction.chainId ||
-                        !/^[0-9a-f]{64}$/i.test(record.txhash)) throw Error('Invalid pending transaction record');
+                        typeof record.txhash !== 'string' || !/^[0-9a-f]{64}$/i.test(record.txhash)) throw Error('Invalid pending transaction record');
                     let receipt;
                     try {
                         receipt = transactionResult((await getTxByHash(endpoint, record.txhash)).tx_response, record.txhash, true);
-                    } catch { throw new PendingTransactionError(record.txhash); }
+                    } catch { /* Missing or invalid receipt. Keep the saved hash. */ }
                     assertActive();
-                    lifecycle.onBroadcast?.(record.txhash);
-                    storage!.removeItem(key);
-                    // Resolve the old operation. Never turn a retry into a second payment.
-                    return {tx_response: receipt};
+                    if (receipt && storage!.getItem(key) === pending) storage!.removeItem(key);
+                    throw new PreviousTransactionError(record.txhash,
+                        !receipt ? 'pending' : receipt.code === 0 ? 'confirmed' : 'failed');
                 }
                 assertActive();
                 const tx = structuredClone(transaction);
@@ -106,7 +108,7 @@ export class UniClient {
                 {ifAvailable: true}, lock => { if (!lock) throw Error('Another transaction is in progress'); return run(); });
         };
         const coordinator = (window as any).doraPqcTransactions;
-        if (globalThis.localStorage?.getItem(pendingTransactionKey(transaction.chainId, transaction.signerAddress))) return classic();
+        if (previous) return classic();
         if (coordinator) return coordinator.execute({ transaction, wallet: this.walletName, onProgress, ...lifecycle }, classic);
         return classic();
     }

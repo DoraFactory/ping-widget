@@ -185,3 +185,20 @@ test('a pending coordinator hash without a result code is polled until inclusion
  f.tick();f.receipts[0]({tx_response:{txhash:hash,height:'123',code:0}});await f.flush();
  assert.match(f.api.msg.value,/confirmed/);
 });
+
+test('old journal hashes never start polling, emit send events or confirm a new form',async()=>{
+ const hash='A'.repeat(64);
+ for(const execute of [
+   async()=>{throw Object.assign(Error('Previous transaction confirmed. This transaction was not sent.'),{code:'PREVIOUS_TRANSACTION',previousTxhash:hash,previousState:'confirmed'});},
+   async()=>{throw Object.assign(Error('Previous transaction pending'),{txhash:hash});},
+   async()=>({tx_response:{txhash:hash,height:'55',code:0}}),
+   async()=>({tx_response:{txhash:hash,state:'pending'},broadcastUnknown:true})
+ ]){
+   const f=fixture(execute);
+   f.api.open.value=true;await f.flush();f.api.chainId.value='test-chain';f.api.feeDenom.value='peaka';f.api.msgBox.value={isValid:{ok:true},msgs:[]};
+   await f.api.sendTx();await f.flush();
+   assert.equal(f.api.view.value,'input');assert.equal(f.api.hash.value,'');assert.equal(f.api.pending.value,false);
+   assert.equal(f.events.length,0);assert.equal(f.timers.size,0);assert.equal(f.api.step.value,0);
+   assert.match(f.api.error.value,/Previous transaction|hash mismatch|Invalid pending/);
+ }
+});

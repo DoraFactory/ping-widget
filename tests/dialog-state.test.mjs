@@ -216,3 +216,18 @@ test('the unsent notice has a separate selectable hash and is cleared on a new d
  f.api.open.value=false;await f.flush();f.api.open.value=true;await f.flush();
  assert.equal(f.api.previousNotice.value,undefined);
 });
+
+test('Explorer memo initializes per dialog and remains editable during reads', async () => {
+  const { props, api, flush } = fixture();
+  props.defaultMemo = 'DoraVota explorer';
+  api.open.value = true;
+  assert.equal(api.memo.value, props.defaultMemo);
+  api.memo.value = '';
+  await flush();
+  assert.equal(api.memo.value, '');
+  props.type = 'delegate';
+  assert.equal(api.memo.value, props.defaultMemo);
+  api.memo.value = 'custom';
+  await flush();
+  assert.equal(api.memo.value, 'custom');
+});

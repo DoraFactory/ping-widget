@@ -45,6 +45,7 @@ const props = defineProps({
     hdPath: String,
     registryName: String,
     params: String,
+    defaultMemo: String,
 });
 
 const msgType = computed(() => {
@@ -170,7 +171,7 @@ async function initData() {
         p.value = JSON.parse(props.params || '{}');
         const options = JSON.parse(props.params || '{}').staking_options;
         const suppliedDenom = props.type === 'delegate' && typeof options?.params?.bond_denom === 'string' ? options.params.bond_denom : '';
-        memo.value = props.type?.toLowerCase() === 'send' ? '' : 'ping.pub';
+        memo.value = props.defaultMemo ?? (props.type?.toLowerCase() === 'send' ? '' : 'ping.pub');
         feeAmount.value = Number(p.value?.fees?.amount || 2000);
         if (['doravota', 'doravotatestnet'].includes(registryName || '')) {
             metadatas.value.peaka = { description: 'Dora Vota native token', base: 'peaka', display: 'DORA', name: 'Dora', symbol: 'DORA', uri: '', uri_hash: '', denom_units: [{ denom: 'peaka', exponent: 0, aliases: [] }, { denom: 'DORA', exponent: 18, aliases: ['dora'] }] };

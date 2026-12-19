@@ -10,12 +10,12 @@ const file = readFileSync('lib/components/TxDialog/index.vue','utf8');
 const source = file.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
   .replace(/^import[\s\S]*?;\s*$/gm, '');
 const resultModule=await transform(readFileSync('lib/utils/transactionResult.ts','utf8'),{loader:'ts',format:'esm'});
-const {transactionResult}=await import('data:text/javascript;base64,'+Buffer.from(resultModule.code).toString('base64'));
+const {transactionResult,clearPendingTransaction,pendingTransactionKey}=await import('data:text/javascript;base64,'+Buffer.from(resultModule.code).toString('base64'));
 const { code } = await transform(source, { loader:'ts', target:'es2022' });
 function fixture(execute=async()=>{throw Error("Invalid request fields");}, reads={}) {
   const props = reactive({ type:'send', sender:'dora1test', endpoint:'test', params:'{}', registryName:'doravotatestnet' });
   const timers = new Map(), events = [], receipts = [], balances = []; let timerId=0;
-  const ctx = vm.createContext({ transactionResult, ref, computed, watch, nextTick, onUnmounted(){},
+  const ctx = vm.createContext({ transactionResult, clearPendingTransaction, ref, computed, watch, nextTick, onUnmounted(){},
     getAccount:async()=>({account:{account_number:'12',sequence:'0'}}),
     parseAccountNumber:Number,parseSequence:Number,readWallet:()=>({wallet:'Keplr'}),WalletName:{Keplr:'Keplr'},
     UniClient:class{async execute(...args){args[4]({title:'PQC approval',description:'Waiting'});return execute(...args);}},BroadcastRejectedError:class extends Error{},
@@ -230,4 +230,24 @@ test('Explorer memo initializes per dialog and remains editable during reads', a
   api.memo.value = 'custom';
   await flush();
   assert.equal(api.memo.value, 'custom');
+});
+
+test('acceptReceipt clears matching standalone pending journal without touching newer hashes', async () => {
+  const store = new Map();
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) };
+  try {
+    const hash1 = 'A'.repeat(64), hash2 = 'B'.repeat(64);
+    const key = pendingTransactionKey('test-chain', 'dora1test');
+    store.set(key, JSON.stringify({ owner: 'dora1test', chainId: 'test-chain', txhash: hash1 }));
+    const f = fixture();
+    f.api.open.value = true; await f.flush();
+    f.api.chainId.value = 'test-chain';
+    f.api.acceptReceipt({ txhash: hash2, height: '12', code: 0 }, hash2, 'send');
+    assert.ok(store.has(key), 'unrelated pending hash must remain untouched');
+    f.api.acceptReceipt({ txhash: hash1, height: '12', code: 0 }, hash1, 'send');
+    assert.equal(store.has(key), false, 'matching confirmed pending hash must be cleared');
+  } finally {
+    globalThis.localStorage = prevStorage;
+  }
 });

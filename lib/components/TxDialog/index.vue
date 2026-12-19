@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { transactionResult } from '../../utils/transactionResult';
+import { transactionResult, clearPendingTransaction } from '../../utils/transactionResult';
 import { parseAccountNumber, parseSequence } from "../../utils/accountNumber";
 import { ref, computed, watch, nextTick, onUnmounted } from 'vue';
 import {
@@ -406,6 +406,8 @@ function acceptReceipt(response: any, tx: string, eventType: string | undefined)
     error.value = ''; sending.value = false;
     if (Number(response.code) > 0) error.value = response.raw_log || 'Transaction execution failed.';
     else { msg.value = `Transaction confirmed: ${(eventType || 'transaction').replace(/_/g, ' ')}.`; emit('confirmed', { hash: tx, eventType }); }
+    // Clear standalone pending record once an included receipt is verified.
+    clearPendingTransaction(chainId.value, props.sender, tx);
     // Let the host independently reconcile its saved pending receipt. Never rebroadcast.
     Promise.resolve((window as any).doraPqcTransactions?.settled?.({owner: props.sender, chainId: chainId.value, txhash: tx})).catch(() => {});
 }

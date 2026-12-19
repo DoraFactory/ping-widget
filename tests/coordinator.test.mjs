@@ -120,3 +120,30 @@ test('a wallet returning a different deadline cannot enter broadcast',async()=>{
  await assert.rejects(new UniClient('Keplr',{}).execute('endpoint',tx()),/deadline differs/);
  assert.equal(posts,0);assert.equal(map.size,0);
 });
+
+test('confirmed accepted standalone broadcast clears and continues for a different tx even with pass-through coordinator',async()=>{
+ map.clear();let posts=0,signs=0;
+ globalThis.testWallet={sign:async()=>{signs++;return signedTx();}};
+ globalThis.testPost=async()=>{posts++;return {tx_response:{code:0,txhash:'A'.repeat(64)}};};
+ // Simulate mainnet host bridge that delegates non-testnet chains back to classic().
+ window={doraPqcTransactions:{execute:async(_ctx,classic)=>classic()}};
+ const sendTx={signerAddress:'owner',chainId:'vota-ash',messages:[{typeUrl:'/cosmos.bank.v1beta1.MsgSend',value:{amount:'1'}}],memo:'',fee:{gas:'1'}};
+ const delTx={signerAddress:'owner',chainId:'vota-ash',messages:[{typeUrl:'/cosmos.staking.v1beta1.MsgDelegate',value:{amount:'1'}}],memo:'',fee:{gas:'1'}};
+ await new UniClient('Keplr',{}).execute('endpoint',sendTx);
+ assert.equal(signs,1);assert.equal(posts,1);assert.equal(JSON.parse([...map.values()][0]).broadcastAccepted,true);
+ // Confirmed prior broadcast still blocks identical retry if dialog closed before settlement.
+ globalThis.testGet=async()=>({tx_response:{txhash:'A'.repeat(64),code:0,height:'42'}});
+ await assert.rejects(new UniClient('Keplr',{}).execute('endpoint',sendTx),
+  e=>e.code==='PREVIOUS_TRANSACTION'&&e.previousState==='confirmed');
+ assert.equal(signs,1);assert.equal(posts,1);assert.equal(map.size,0);
+ // Re-broadcast Send, then follow with a different tx (Delegate) once Send is confirmed.
+ await new UniClient('Keplr',{}).execute('endpoint',sendTx);
+ assert.equal(signs,2);assert.equal(posts,2);
+ await new UniClient('Keplr',{}).execute('endpoint',delTx);
+ assert.equal(signs,3);assert.equal(posts,3);
+ // Failed prior broadcast still blocks a different tx.
+ globalThis.testGet=async()=>({tx_response:{txhash:'A'.repeat(64),code:11,height:'43'}});
+ await assert.rejects(new UniClient('Keplr',{}).execute('endpoint',sendTx),
+  e=>e.code==='PREVIOUS_TRANSACTION'&&e.previousState==='failed');
+ assert.equal(signs,3);assert.equal(posts,3);assert.equal(map.size,0);
+});

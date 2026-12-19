@@ -1,4 +1,4 @@
-import { transactionResult, pendingTransactionKey, PendingTransactionError, PreviousTransactionError } from '../utils/transactionResult';
+import { transactionResult, pendingTransactionKey, requestDigest, PendingTransactionError, PreviousTransactionError } from '../utils/transactionResult';
 import { toBase64, fromBase64, toHex, fromBech32 } from "@cosmjs/encoding";
 import { EncodeObject, encodePubkey, Registry } from '@cosmjs/proto-signing'
 import { encodeSecp256k1Pubkey } from "@cosmjs/amino";
@@ -40,8 +40,10 @@ export class UniClient {
         const assertActive = lifecycle.assertActive || (() => {});
         assertActive();
         const key = pendingTransactionKey(transaction.chainId, transaction.signerAddress);
-        const previous = globalThis.localStorage?.getItem(key);
-        const classic = async (checkpoint?: (stage: string, details?: any) => Promise<void | string>) => {
+        const digest = requestDigest(transaction);
+        let previous = globalThis.localStorage?.getItem(key);
+        const cleared = Symbol('cleared');
+        const classic = async (checkpoint?: (stage: string, details?: any) => Promise<void | string>, reconcileOnly = false): Promise<any> => {
             const run = async () => {
                 // The host coordinator owns its journal; standalone callers use this one.
                 const storage = checkpoint ? null : globalThis.localStorage;
@@ -59,9 +61,16 @@ export class UniClient {
                     } catch { /* Missing or invalid receipt. Keep the saved hash. */ }
                     assertActive();
                     if (receipt && storage!.getItem(key) === pending) storage!.removeItem(key);
-                    throw new PreviousTransactionError(record.txhash,
-                        !receipt ? 'pending' : receipt.code === 0 ? 'confirmed' : 'failed');
+                    const state = !receipt ? 'pending' : receipt.code === 0 ? 'confirmed' : 'failed';
+                    if (state === 'confirmed' && record.broadcastAccepted === true &&
+                        typeof record.requestDigest === 'string' && record.requestDigest !== digest) {
+                        previous = null;
+                        if (reconcileOnly) return cleared;
+                    } else {
+                        throw new PreviousTransactionError(record.txhash, state);
+                    }
                 }
+                if (reconcileOnly) return cleared;
                 assertActive();
                 const tx = structuredClone(transaction);
                 await prepareClassic(tx); assertActive();
@@ -80,7 +89,7 @@ export class UniClient {
                         await checkpoint('broadcast', {hash, sequence: signers[0].sequence.toString(), timeoutHeight});
                     }
                     assertActive();
-                    storage?.setItem(key, JSON.stringify({owner: tx.signerAddress, chainId: tx.chainId, txhash: hash}));
+                    storage?.setItem(key, JSON.stringify({owner: tx.signerAddress, chainId: tx.chainId, txhash: hash, requestDigest: digest}));
                     lifecycle.onBroadcast?.(hash); assertActive();
                 } catch (cause) {
                     // This adapter has not entered broadcast yet, even if the host reserved a hash.
@@ -95,6 +104,8 @@ export class UniClient {
                     if (Number(response.tx_response.height) > 0) {
                         transactionResult(response.tx_response, hash, true);
                         storage?.removeItem(key);
+                    } else if (storage) {
+                        storage.setItem(key, JSON.stringify({owner: tx.signerAddress, chainId: tx.chainId, txhash: hash, requestDigest: digest, broadcastAccepted: true}));
                     }
                     return response;
                 } catch (error) {
@@ -108,7 +119,14 @@ export class UniClient {
                 {ifAvailable: true}, lock => { if (!lock) throw Error('Another transaction is in progress'); return run(); });
         };
         const coordinator = (window as any).doraPqcTransactions;
-        if (previous) return classic();
+        if (previous) {
+            if (coordinator) {
+                const outcome = await classic(undefined, true);
+                if (outcome !== cleared) return outcome;
+            } else {
+                return classic();
+            }
+        }
         if (coordinator) return coordinator.execute({ transaction, wallet: this.walletName, onProgress, ...lifecycle }, classic);
         return classic();
     }
